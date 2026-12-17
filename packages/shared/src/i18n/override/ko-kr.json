@@ -540,7 +540,14 @@
   "ban_until_label": "해제 시간: {date}",
   "ban_reason_label": "사유: {reason}",
   "ban_permanent": "영구",
-  "compose_muted_hint": "계정이 글쓰기 금지 상태여서 현재 글/댓글을 작성할 수 없습니다."
+  "compose_muted_hint": "계정이 글쓰기 금지 상태여서 현재 글/댓글을 작성할 수 없습니다.",
+  "anonymous_post_label": "익명 게시",
+  "anonymous_name_label": "익명 닉네임",
+  "anonymous_name_placeholder": "익명 닉네임(비워 두면 {name})",
+  "anonymous_badge": "익명",
+  "anonymous_default_name": "익명 사용자",
+  "anonymous_card_hint": "이 글은 익명으로 게시되었습니다. 작성자 정보는 숨겨집니다.",
+  "anonymous_hint": "게시 후 사용자 이름, 아바타, 프로필 링크가 표시되지 않으며 아바타는 무작위로 생성됩니다."
  },
  "admin": {
   "site_text_i18n_title": "{field} 다국어",
@@ -1096,7 +1103,7 @@
   "user_resetpw_on": "비밀번호 찾기",
   "user_stats_line": "가입 {create_date} · 최근 로그인 {login_date} · 스레드 {threads} · 댓글 {posts} · 포인트 {credits} · IP {create_ip}",
   "user_update_success": "업데이트 성공",
-  "user_username_hint": "최대 16자, 공백 불가",
+  "user_username_hint": "중국어 또는 영문만 가능(중국어 2자 이상, 영어 6자 이상), 최대 16자",
   "v_apply_time": "신청 시간",
   "v_cert_info": "인증 정보",
   "v_confirm_reject": "반려 비고(비워 둘 수 있음):",
@@ -1281,6 +1288,7 @@
   "mcp_token_created": "토큰이 생성되었습니다. 지금 복사하세요",
   "mcp_scope_read_hint": "게시판·스레드·답글 목록/읽기, 검색",
   "mcp_scope_write_hint": "스레드 작성 및 답글 (게시판 심사는 그대로 적용)",
-  "mcp_scope_admin_hint": "관리 동작(고정, 닫기, 삭제 등) 및 게시판 문구(설명·공지·SEO) 수정"
+  "mcp_scope_admin_hint": "관리 동작(고정, 닫기, 삭제 등) 및 게시판 문구(설명·공지·SEO) 수정",
+  "allow_anonymous": "익명 게시"
  }
 }

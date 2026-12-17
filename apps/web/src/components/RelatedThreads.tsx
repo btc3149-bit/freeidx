@@ -34,6 +34,8 @@ interface RelatedItem {
   fid: number;
   subject: string;
   username: string;
+  /** 匿名主题（0035）：username 为匿名展示名，不参与同作者关联 */
+  anonymous?: boolean;
   posts: number;
   views: number;
   createDate: number;

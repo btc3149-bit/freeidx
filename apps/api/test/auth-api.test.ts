@@ -114,12 +114,20 @@ describe('注册/登录参数校验', () => {
     expect(isEmail('a@b')).not.toBeNull();
     expect(isEmail('@b.com')).not.toBeNull();
   });
-  it('is_username：≤16 字、无空格（含全角）、中英数下划线', () => {
-    expect(isUsername('用户_名1')).toBeNull();
+  it('is_username：仅中英文字母；中文≥2 字、纯英文≥6 位、最长 16 位', () => {
+    expect(isUsername('中文')).toBeNull();
+    expect(isUsername('中文abc')).toBeNull();
+    expect(isUsername('abcdef')).toBeNull();
+    expect(isUsername('中')).not.toBeNull();
+    expect(isUsername('abcde')).not.toBeNull();
+    expect(isUsername('中a')).not.toBeNull(); // 含中文须至少 2 个汉字
+    expect(isUsername('用户_名1')).not.toBeNull(); // 数字/下划线不再允许
+    expect(isUsername('abc123')).not.toBeNull();
     expect(isUsername('ab cd')).not.toBeNull();
     expect(isUsername('ab\u3000cd')).not.toBeNull();
     expect(isUsername('a'.repeat(17))).not.toBeNull();
     expect(isUsername('bad!name')).not.toBeNull();
+    expect(isUsername('사용자')).not.toBeNull(); // 其他语种不再允许
   });
   it('is_password：前端预哈希 32hex；拒绝空串 md5', () => {
     expect(isPassword(CLIENT_PW)).toBeNull();
@@ -153,19 +161,19 @@ describe('POST /api/auth/register', () => {
 
   it('user_create_on=0 → -1（注册开关首检）', async () => {
     const { env } = envFor([], settingJson({ user_create_on: 0 }));
-    const { json } = await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW }, env);
+    const { json } = await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW }, env);
     expect(json.code).toBe(Code.NOT_LOGIN);
   });
 
   it('字段校验：邮箱占用 1006 / 用户名占用 1007 / 用户名非法 1004 / 密码非 32hex 1005', async () => {
     const dup = await envFor([{ test: /FROM bbs_user WHERE email = \?/, first: { uid: 2 } }]);
-    expect((await post('/api/auth/register', { username: 'u1', email: 't@e.com', password: CLIENT_PW }, dup.env)).json.code).toBe(Code.FORM_EMAIL_EXISTS);
+    expect((await post('/api/auth/register', { username: 'userone', email: 't@e.com', password: CLIENT_PW }, dup.env)).json.code).toBe(Code.FORM_EMAIL_EXISTS);
     const dupN = await envFor([{ test: /FROM bbs_user WHERE username = \?/, first: { uid: 3 } }]);
-    expect((await post('/api/auth/register', { username: 'taken', email: 'n@e.com', password: CLIENT_PW }, dupN.env)).json.code).toBe(Code.FORM_USERNAME_EXISTS);
+    expect((await post('/api/auth/register', { username: 'takenuser', email: 'n@e.com', password: CLIENT_PW }, dupN.env)).json.code).toBe(Code.FORM_USERNAME_EXISTS);
     const badU = envFor();
     expect((await post('/api/auth/register', { username: 'a b', email: 'n@e.com', password: CLIENT_PW }, badU.env)).json.code).toBe(Code.FORM_INVALID_USERNAME);
     const badP = envFor();
-    expect((await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: 'plain' }, badP.env)).json.code).toBe(Code.FORM_PASSWORD_MISMATCH);
+    expect((await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: 'plain' }, badP.env)).json.code).toBe(Code.FORM_PASSWORD_MISMATCH);
   });
 
   it('邮箱验证开启：验证码匹配 → 注册成功并标记 used', async () => {
@@ -174,7 +182,7 @@ describe('POST /api/auth/register', () => {
       settingJson({ user_create_email_on: 1 }),
       { withEmail: true },
     );
-    const { json } = await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW, emailCode: '123456' }, env);
+    const { json } = await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW, emailCode: '123456' }, env);
     expect(json.code).toBe(Code.OK);
     const used = calls.find((c) => /UPDATE bbs_email_code SET used/.test(c.sql));
     expect(used?.params).toEqual([9]);
@@ -182,27 +190,27 @@ describe('POST /api/auth/register', () => {
 
   it('邮箱验证开启：无码 1008 / 码错误 1008', async () => {
     const { env } = envFor([], settingJson({ user_create_email_on: 1 }), { withEmail: true });
-    expect((await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW }, env)).json.code).toBe(Code.FORM_EMAIL_CODE_ERROR);
-    expect((await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW, emailCode: '000000' }, env)).json.code).toBe(Code.FORM_EMAIL_CODE_ERROR);
+    expect((await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW }, env)).json.code).toBe(Code.FORM_EMAIL_CODE_ERROR);
+    expect((await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW, emailCode: '000000' }, env)).json.code).toBe(Code.FORM_EMAIL_CODE_ERROR);
   });
 
   it('§11.3 降级：email_on=1 但未配置 provider ⇒ 等效验证关闭，流程完整', async () => {
     const { env } = envFor([], settingJson({ user_create_email_on: 1 }));
-    const { json } = await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW }, env);
+    const { json } = await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW }, env);
     expect(json.code).toBe(Code.OK);
   });
 
   it('Turnstile：未通过 → -8；配置缺失直通；通过则继续', async () => {
     const e1 = envFor([], settingJson(), { turnstileSecret: 'ts' });
     stubFetch({ json: { success: false } });
-    expect((await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW, turnstileToken: 'x' }, e1.env)).json.code).toBe(Code.CAPTCHA_FAILED);
+    expect((await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW, turnstileToken: 'x' }, e1.env)).json.code).toBe(Code.CAPTCHA_FAILED);
     const e2 = envFor([], settingJson(), { turnstileSecret: 'ts' });
     const f2 = stubFetch();
-    expect((await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW }, e2.env)).json.code).toBe(Code.CAPTCHA_FAILED);
+    expect((await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW }, e2.env)).json.code).toBe(Code.CAPTCHA_FAILED);
     expect(f2).not.toHaveBeenCalled(); // 无 token 直接拒绝，不发校验请求
     stubFetch({ json: { success: true } });
     const e3 = envFor([], settingJson(), { turnstileSecret: 'ts' });
-    const { json } = await post('/api/auth/register', { username: 'u1', email: 'n@e.com', password: CLIENT_PW, turnstileToken: 'tok' }, e3.env);
+    const { json } = await post('/api/auth/register', { username: 'userone', email: 'n@e.com', password: CLIENT_PW, turnstileToken: 'tok' }, e3.env);
     expect(json.code).toBe(Code.OK);
   });
 });

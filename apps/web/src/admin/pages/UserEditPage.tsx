@@ -121,7 +121,7 @@ export function UserEditPage() {
         <Field label={t('email', 'Email')} htmlFor="u-email" hint={isNew ? t('user_email_hint_new', '注册必填，需唯一') : t('user_email_hint_edit', '留空表示不修改，填写则覆盖为新邮箱')}>
           <Input id="u-email" type="email" value={form.email} onChange={(e) => set('email', e.target.value)} />
         </Field>
-        <Field label={t('username', '用户名')} htmlFor="u-username" hint={t('user_username_hint', '最长 16 个字符，不能含空格')}>
+        <Field label={t('username', '用户名')} htmlFor="u-username" hint={t('user_username_hint', '仅限中英文，中文至少 2 位、英文至少 6 位，最长 16 位')}>
           <Input id="u-username" value={form.username} onChange={(e) => set('username', e.target.value)} />
         </Field>
         <Field label={t('password', '密码')} htmlFor="u-password" hint={isNew ? t('user_password_hint_new', '至少 6 位；密码在本机加密后提交，不会明文传输') : t('user_password_hint_edit', '留空表示不修改；修改会让该用户所有登录会话失效')}>

@@ -25,20 +25,22 @@ import { AppError } from '../../middleware/envelope';
 import type { D1b, Stmt } from '../../core/db';
 import type { Cache } from '../../core/cache';
 import type { Env } from '../../types/env';
-import { postMessageFmt, MESSAGE_MAX_CHARS } from '../../core/fmt';
+import { htmlSpecialChars, postMessageFmt, MESSAGE_MAX_CHARS } from '../../core/fmt';
 import { forumAccessMod, forumAccessUser, type AccessCtx } from '../../core/access';
 import { forumLangOf, loadForumlist, loadGrouplist, loadSetting, makeAccessCtx } from '../../core/loaders';
 import { CheckStatus, canSeeUnapproved, checkOrNot, hasSeeCheck, shouldBlockUnapproved } from '../../core/check';
 import { getExtensions } from '../../core/extensions';
 import { isEnabled, loadExtensionsState } from '../../core/extensions/registry';
 import { loadExtConfig } from '../../core/ext-store';
+import { ANON_EXT_ID, ANON_MANIFEST } from '../../extensions/anon-post';
+import { ANON_NAME_MAX, anonAvatarOf, anonNameOf, isAnonymous, normalizeAnonName, pickAnonAvatar } from '../../core/anon';
 import { QUICK_REPLY_EXT_ID, QUICK_REPLY_MANIFEST } from '../../extensions/legacy-extensions';
 import { LIGHT_EXT_ID, parseLightConfig } from '../../extensions/light';
 import { grantForPost, postCreditGate, upgradeGroupByCredits } from '../../core/points';
 import { NoticeType, noticeQuoteHtml, noticeReplyHtml, noticeSend } from '../../core/notice';
 import { banMessage } from '../../core/ban';
 import { associateAttachments } from '../attach/routes';
-import { localizeRemoteImages } from '../attach/remote';
+import { localizeRemoteImages, stripDeadImages } from '../attach/remote';
 import { deleteThreadSeoHtml, generateThreadSeoHtml } from '../seo/generate';
 import { patchRuntime, redactPaidBlocks } from '../shared';
 import type { ApiT } from '../../core/i18n';
@@ -82,6 +84,10 @@ export interface ThreadDraft {
   tags: unknown;
   lang: unknown;
   attachAids: number[];
+  /** 匿名发帖（idx_anon_post）：仅插件启用且用户组 allowanonymous=1 时允许；否则拒发，绝不静默按实名落库 */
+  anonymous?: boolean;
+  /** 匿名展示名（≤20 字；空串使用插件默认匿名名） */
+  anonName?: string;
 }
 
 export interface ReplyDraft {
@@ -128,15 +134,31 @@ export function assertNotBanned(author: AuthorRow, t: ApiT): void {
 
 /* -------------------------------- 内部工具 -------------------------------- */
 
-/** 引用块：正文原文 → 去标签转义截 100 → 带头像/用户名链接的 blockquote */
-function postQuoteHtml(uid: number, username: string, avatar: number, brief: string): string {
-  const userHref = `/user/${uid}`;
-  const avatarSrc = avatar > 0 ? `/files/avatar/${String(uid).padStart(9, '0').slice(0, 3)}/${uid}.png?v=${avatar}` : '';
+/** 引用块：正文原文 → 去标签转义截 100 → 带头像/用户名的 blockquote（匿名楼层不得带真实 uid/用户名/头像） */
+function postQuoteHtml(o: {
+  uid: number;
+  username: string;
+  avatar: number;
+  brief: string;
+  anonymous?: boolean;
+  anonAvatar?: string;
+}): string {
+  if (o.anonymous) {
+    const src = o.anonAvatar || '/avatars/0.png';
+    return (
+      '<blockquote class="blockquote">' +
+      `<span class="text-small text-muted user">` +
+      `<img class="avatar-1" src="${htmlSpecialChars(src)}">` +
+      `${htmlSpecialChars(o.username)}</span>${o.brief}</blockquote>`
+    );
+  }
+  const userHref = `/user/${o.uid}`;
+  const avatarSrc = o.avatar > 0 ? `/files/avatar/${String(o.uid).padStart(9, '0').slice(0, 3)}/${o.uid}.png?v=${o.avatar}` : '';
   return (
     '<blockquote class="blockquote">' +
     `<a href="${userHref}" class="text-small text-muted user">` +
     `<img class="avatar-1" src="${avatarSrc}">` +
-    `${username}</a>${brief}</blockquote>`
+    `${htmlSpecialChars(o.username)}</a>${o.brief}</blockquote>`
   );
 }
 
@@ -199,9 +221,28 @@ export function extractImageUrls(message: string): string {
   return out.join(',');
 }
 
+/**
+ * 正文里已经写进去的站内附件 aid（`/api/attachments/:aid/preview|download`）：写路径并入关联列表。
+ *
+ * 为什么不能只信客户端传来的 attachAids：草稿恢复、刷新后继续编辑、第三方 HTTP/MCP 客户端都会
+ * 只带正文不带 aid 列表。那些附件于是永远停在 status=0（tid=0）——作者本人能预览，
+ * 其他读者一律 403、24h 后被 GC 删掉，表现就是「发帖后图片全裂」。
+ * 关联时仍按 `uid = 上传者 AND status = 0` 过滤（见 associateAttachments），
+ * 所以把别人的 aid 塞进正文拿不到任何东西。
+ */
+export function extractAttachAids(message: string): number[] {
+  const out: number[] = [];
+  const re = /\/api\/attachments\/(\d+)\/(?:preview|download)\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(message))) {
+    const aid = Number(m[1]);
+    if (aid > 0 && !out.includes(aid)) out.push(aid);
+  }
+  return out;
+}
+
 /** 列表摘要存储上限（前台按配置再截断，此处留足余量） */
 const SUMMARY_STORE_MAX = 300;
-
 /** 列表摘要提取（thread_summary_word）：首帖 HTML 去标签 → 纯文本，折叠空白、截断 ≤300 字存 summary 列。
  *  与 extractImageUrls 同为写时定稿的反规范化（列表零 JOIN 直出） */
 export function extractSummary(message: string): string {
@@ -319,20 +360,40 @@ export async function createThreadCore(
   if (doctype > 10) throw new AppError(Code.VALIDATION_ERROR, t('write.doctypeUnsupported'));
   if (codeLen(message) > MESSAGE_MAX_CHARS) throw new AppError(Code.FORM_MESSAGE_TOO_LONG, t('write.contentTooLong'));
 
-  // 外链图片转存：写时定稿前下载到 R2 并把 src 改写为站内地址（失败保留外链，不阻断发帖）
+  /* 匿名发帖（idx_anon_post）：插件启用 + 用户组 allowanonymous 双闸门；
+     任一不满足直接拒绝（不得静默按实名落库，否则用户以为匿名却已暴露）。 */
+  const wantAnon = draft.anonymous === true;
+  let anonName = '';
+  let anonAvatar = '';
+  if (wantAnon) {
+    const extState = await loadExtensionsState(deps.cache, deps.db);
+    if (!isEnabled(ANON_MANIFEST, extState)) throw new AppError(Code.NO_PERMISSION, t('anon.disabled'));
+    if (Number(ctx.grouplist[viewer.gid]?.allowanonymous ?? 0) !== 1) {
+      throw new AppError(Code.NO_PERMISSION, t('anon.groupDenied'));
+    }
+    const anonCfg = await loadExtConfig(deps.cache, deps.db, ANON_EXT_ID);
+    const normalized = normalizeAnonName(draft.anonName, String(anonCfg.default_name ?? ''));
+    if (normalized === null) throw new AppError(Code.VALIDATION_ERROR, t('anon.nameTooLong', { n: ANON_NAME_MAX }));
+    anonName = normalized;
+    anonAvatar = pickAnonAvatar();
+  }
+
+  // 外链/内联图片转存：写时定稿前下载到 R2 并把 src 改写为站内地址（失败保留外链，不阻断发帖）
   const localized = await localizeRemoteImages({ db: deps.db, env: deps.env }, { uid: viewer.uid, message });
-  message = localized.message;
-  const attachAids = [...(draft.attachAids ?? []), ...localized.aids];
+  // blob:/file: 是发帖人本页/本机的地址，服务端取不到字节、读者也打不开 → 清掉，避免落库成 alt 裂图
+  message = stripDeadImages(localized.message);
+  // 正文里出现的 aid 一并关联（草稿恢复/外部客户端漏传 attachAids 时，图片否则只对作者可见）
+  const attachAids = [...new Set([...(draft.attachAids ?? []), ...localized.aids, ...extractAttachAids(message)])];
 
   const ts = now();
   const fmt = postMessageFmt({ message, doctype, quotepid: 0 }, viewer.gid);
 
-  // 1) 首帖（tid 待回填）
+  // 1) 首帖（tid 待回填；匿名列随首帖同批写入，与主题行保持一致）
   const postR = await deps.db
     .prepare<{ pid: number }>(
-      'INSERT INTO bbs_post (tid,uid,isfirst,create_date,userip,doctype,quotepid,message,message_fmt) VALUES (0,?,1,?,?,?,0,?,?) RETURNING pid',
+      'INSERT INTO bbs_post (tid,uid,isfirst,create_date,userip,doctype,quotepid,message,message_fmt,anonymous,anon_name,anon_avatar) VALUES (0,?,1,?,?,?,0,?,?,?,?,?) RETURNING pid',
     )
-    .bind(viewer.uid, ts, ip, doctype, fmt.message, fmt.message_fmt)
+    .bind(viewer.uid, ts, ip, doctype, fmt.message, fmt.message_fmt, wantAnon ? 1 : 0, anonName, anonAvatar)
     .first<{ pid: number }>();
   const pid = Number(postR?.pid ?? 0);
   if (!pid) throw new AppError(Code.SYSTEM_ERROR, t('write.postCreateFailed'));
@@ -345,11 +406,35 @@ export async function createThreadCore(
   /* 内容语言（写时定稿）：版块有效语言（自身绑定或继承父版块）非空则强制该语言，
      忽略用户选择与自动检测；否则显式选择优先，再否则按标题+正文自动检测。 */
   const lang = forumLangOf(ctx.forumlist, fid) || normalizeContentLang(draft.lang) || detectContentLang(`${subject} ${message}`);
+  /* 匿名主题的 lastuid/lastusername 置 0/空：列表"最后回复"不显示楼主本人（否则即泄露作者）。
+     真实 uid 仍保留在 uid 列，权限/积分/倒排/通知全部照旧。 */
   const threadR = await deps.db
     .prepare<{ tid: number }>(
-      'INSERT INTO bbs_thread (fid,uid,username,avatar,userip,subject,create_date,last_date,firstpid,lastpid,lastuid,lastusername,content_buy,content_buy_type,tags,image_urls,summary,lang) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING tid',
+      'INSERT INTO bbs_thread (fid,uid,username,avatar,userip,subject,create_date,last_date,firstpid,lastpid,lastuid,lastusername,content_buy,content_buy_type,tags,image_urls,summary,anonymous,anon_name,anon_avatar,lang) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING tid',
     )
-    .bind(fid, viewer.uid, viewer.username, viewer.avatar, ip, subject, ts, ts, pid, pid, viewer.uid, viewer.username, contentBuy, contentBuyType, tags, imageUrls, summary, lang)
+    .bind(
+      fid,
+      viewer.uid,
+      viewer.username,
+      viewer.avatar,
+      ip,
+      subject,
+      ts,
+      ts,
+      pid,
+      pid,
+      wantAnon ? 0 : viewer.uid,
+      wantAnon ? '' : viewer.username,
+      contentBuy,
+      contentBuyType,
+      tags,
+      imageUrls,
+      summary,
+      wantAnon ? 1 : 0,
+      anonName,
+      anonAvatar,
+      lang,
+    )
     .first<{ tid: number }>();
   const tid = Number(threadR?.tid ?? 0);
   if (!tid) {
@@ -416,11 +501,11 @@ export async function createReplyCore(
   if (!tid) throw new AppError(Code.NOT_FOUND, t('common.threadNotFound'));
 
   const thread = await deps.db
-    .prepare<{ fid: number; closed: number; top: number; uid: number; posts: number; subject: string; ok: number }>(
-      'SELECT fid,closed,top,uid,posts,subject,ok FROM bbs_thread WHERE tid = ?',
+    .prepare<{ fid: number; closed: number; top: number; uid: number; posts: number; subject: string; ok: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>(
+      'SELECT fid,closed,top,uid,posts,subject,ok,anonymous,anon_name,anon_avatar FROM bbs_thread WHERE tid = ?',
     )
     .bind(tid)
-    .first<{ fid: number; closed: number; top: number; uid: number; posts: number; subject: string; ok: number }>();
+    .first<{ fid: number; closed: number; top: number; uid: number; posts: number; subject: string; ok: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>();
   if (!thread) throw new AppError(Code.NOT_FOUND, t('common.threadNotFound'));
   const fid = Number(thread.fid);
   if (!ctx.forumlist[fid]) throw new AppError(Code.NOT_FOUND, t('common.forumNotFound'));
@@ -467,10 +552,11 @@ export async function createReplyCore(
   const doctype = Number(draft.doctype ?? 0);
   if (codeLen(message) > MESSAGE_MAX_CHARS) throw new AppError(Code.FORM_MESSAGE_TOO_LONG, t('write.contentTooLong'));
 
-  // 外链图片转存：写时定稿前下载到 R2 并把 src 改写为站内地址（失败保留外链，不阻断回帖）
+  // 外链/内联图片转存：写时定稿前下载到 R2 并把 src 改写为站内地址（失败保留外链，不阻断回帖）
   const localized = await localizeRemoteImages({ db: deps.db, env: deps.env }, { uid: viewer.uid, message });
-  message = localized.message;
-  const attachAids = [...(draft.attachAids ?? []), ...localized.aids];
+  message = stripDeadImages(localized.message);
+  // 正文里出现的 aid 一并关联（口径同发主题：否则草稿恢复的回帖图片只对作者可见）
+  const attachAids = [...new Set([...(draft.attachAids ?? []), ...localized.aids, ...extractAttachAids(message)])];
 
   // quotepid 校验：必须存在、已过审且同属本主题，否则归零（不得引用待审/回收楼层正文）
   let quotepid = Number(draft.quotepid ?? 0);
@@ -479,30 +565,44 @@ export async function createReplyCore(
   let quoteMessage = '';
   if (quotepid > 0) {
     const q = await deps.db
-      .prepare<{ pid: number; tid: number; uid: number; message: string }>('SELECT pid,tid,uid,message FROM bbs_post WHERE pid = ? AND ok = 1')
+      .prepare<{ pid: number; tid: number; uid: number; message: string; anonymous: number; anon_name: string; anon_avatar: string }>(
+        'SELECT pid,tid,uid,message,anonymous,anon_name,anon_avatar FROM bbs_post WHERE pid = ? AND ok = 1',
+      )
       .bind(quotepid)
-      .first<{ pid: number; tid: number; uid: number; message: string }>();
+      .first<{ pid: number; tid: number; uid: number; message: string; anonymous: number; anon_name: string; anon_avatar: string }>();
     if (!q || Number(q.tid) !== tid) {
       quotepid = 0;
     } else {
       quoteUid = Number(q.uid);
       quoteMessage = redactPaidBlocks(String(q.message));
-      const qu = await deps.db
-        .prepare<{ username: string; avatar: number }>('SELECT username,avatar FROM bbs_user WHERE uid = ?')
-        .bind(Number(q.uid))
-        .first<{ username: string; avatar: number }>();
-      quoteHtml = postQuoteHtml(Number(q.uid), String(qu?.username ?? ''), Number(qu?.avatar ?? 0), postBrief(String(q.message)));
+      const brief = postBrief(String(q.message));
+      if (isAnonymous(q)) {
+        // 匿名楼层：引用块只嵌入匿名展示名与随机预设头像，不得泄露真实用户名/ uid / 头像
+        quoteHtml = postQuoteHtml({ uid: 0, username: anonNameOf(q), avatar: 0, brief, anonymous: true, anonAvatar: anonAvatarOf(q) });
+      } else {
+        const qu = await deps.db
+          .prepare<{ username: string; avatar: number }>('SELECT username,avatar FROM bbs_user WHERE uid = ?')
+          .bind(Number(q.uid))
+          .first<{ username: string; avatar: number }>();
+        quoteHtml = postQuoteHtml({ uid: Number(q.uid), username: String(qu?.username ?? ''), avatar: Number(qu?.avatar ?? 0), brief });
+      }
     }
   }
 
   const fmt = postMessageFmt({ message, doctype, quotepid }, viewer.gid, quoteHtml);
   const ts = now();
+  /* 匿名主题的楼主（真实 uid === thread.uid）在自己主题下回帖自动沿用匿名身份：
+     否则楼主一回帖就会以真实用户名/头像出现，「匿名发帖」被自己的一句话拆穿。
+     匿名回帖不重新校验插件/用户组（已发布的匿名关系必须永久有效，与写路径双闸门不同）。 */
+  const replyAnon = isAnonymous(thread) && Number(thread.uid) === viewer.uid;
+  const replyAnonName = replyAnon ? anonNameOf(thread) : '';
+  const replyAnonAvatar = replyAnon ? anonAvatarOf(thread) : '';
 
   const postR = await deps.db
     .prepare<{ pid: number }>(
-      'INSERT INTO bbs_post (tid,uid,isfirst,create_date,userip,doctype,quotepid,message,message_fmt) VALUES (?,?,0,?,?,?,?,?,?) RETURNING pid',
+      'INSERT INTO bbs_post (tid,uid,isfirst,create_date,userip,doctype,quotepid,message,message_fmt,anonymous,anon_name,anon_avatar) VALUES (?,?,0,?,?,?,?,?,?,?,?,?) RETURNING pid',
     )
-    .bind(tid, viewer.uid, ts, ip, doctype, quotepid, fmt.message, fmt.message_fmt)
+    .bind(tid, viewer.uid, ts, ip, doctype, quotepid, fmt.message, fmt.message_fmt, replyAnon ? 1 : 0, replyAnonName, replyAnonAvatar)
     .first<{ pid: number }>();
   const pid = Number(postR?.pid ?? 0);
   if (!pid) throw new AppError(Code.SYSTEM_ERROR, t('write.replyFailed'));
@@ -521,7 +621,8 @@ export async function createReplyCore(
     replyStmts.push(
       deps.db
         .prepare('UPDATE bbs_thread SET posts = posts + 1, lastpid = ?, lastuid = ?, last_date = ?, lastusername = ? WHERE tid = ?')
-        .bind(pid, viewer.uid, ts, viewer.username, tid) as unknown as Stmt,
+        // 匿名回帖的 lastusername 写匿名展示名（真实 uid 保留作权限判定，公开 DTO 会按 anonymous 派生隐藏/脱敏）
+        .bind(pid, viewer.uid, ts, replyAnon ? replyAnonName : viewer.username, tid) as unknown as Stmt,
     );
   }
   await deps.db.batch(replyStmts);
@@ -533,7 +634,9 @@ export async function createReplyCore(
   await emit(core, 'post:created', { pid, tid, uid: viewer.uid, isfirst: 0 });
   const gain = await grantForPost(core, { uid: viewer.uid, isfirst: 0, pid, ts });
   await upgradeAfterGrant(core, viewer.uid, ctx.grouplist, viewer.gid);
-  if (!replyPending) {
+  /* 匿名回帖不发评论/引用通知：通知列表会按 fromuid 回显发送者真实用户名，
+     发给被引用者（如楼主匿名回复他人楼层）等于向对方泄露匿名作者身份，故整体跳过。 */
+  if (!replyPending && !replyAnon) {
     await sendReplyNotices(
       core,
       {

@@ -53,7 +53,7 @@ function baseRules(): SqlRule[] {
     { test: /SELECT pid,tid,uid,isfirst FROM bbs_post WHERE pid/, first: (p: readonly unknown[]) => ({ pid: Number(p[0]), tid: 9, uid: 1, isfirst: 0 }) },
     // 删除回帖：postPurgeStmts 联表读取（B1 后含 ok/create_date/fid；ok=1 → 回退 thread.posts/todayposts）
     { test: /SELECT p\.pid,p\.tid,p\.uid,p\.isfirst,p\.ok,p\.create_date,t\.fid FROM bbs_post p INNER JOIN bbs_thread/, first: (p: readonly unknown[]) => ({ pid: Number(p[0]), tid: 9, uid: 1, isfirst: 0, ok: 1, create_date: 1699999000, fid: 1 }) },
-    { test: /SELECT pid,tid,uid,message FROM bbs_post WHERE pid/, first: { pid: 5, tid: 9, uid: 2, message: '<p>被引用内容</p>' } },
+    { test: /SELECT pid,tid,uid,message,anonymous,anon_name,anon_avatar FROM bbs_post WHERE pid/, first: { pid: 5, tid: 9, uid: 2, message: '<p>被引用内容</p>' } },
     // 级联删作者聚合（isfirst=0：首帖不计入 user.posts）+ lastpid 回退
     { test: /SELECT uid, COUNT\(\*\) AS c FROM bbs_post WHERE tid = \? AND isfirst = 0 GROUP BY uid/, rows: [{ uid: 1, c: 1 }, { uid: 2, c: 3 }] },
     // 删除回扣楼层列表（级联删逐楼层扣 post_*）
@@ -222,7 +222,7 @@ describe('内容写接口集成（T2-6 DoD）', () => {
     expect(fmt).toContain('user2');
     // 跨帖引用（quoted tid != 9）：改引用读取返回 tid=7
     const rules2 = baseRules();
-    const q = rules2.find((x) => /SELECT pid,tid,uid,message FROM bbs_post WHERE pid/.test(x.test.source));
+    const q = rules2.find((x) => /SELECT pid,tid,uid,message,anonymous,anon_name,anon_avatar FROM bbs_post WHERE pid/.test(x.test.source));
     if (q) q.first = { pid: 5, tid: 7, uid: 2, message: '<p>x</p>' };
     const r2 = makeEnv(rules2);
     const res2 = await app.request('/api/threads/9/posts', { method: 'POST', headers: authed(r2), body: JSON.stringify({ message: '回复', doctype: 0, quotepid: 5 }) }, r2.env as never);

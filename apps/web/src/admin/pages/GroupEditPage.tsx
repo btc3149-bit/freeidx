@@ -96,7 +96,7 @@ export function GroupEditPage() {
 
         <Field label={t('user_privileges', '用户权限')}>
           <PermRow
-            minWidth="400px"
+            minWidth="480px"
             items={USER_PERMS}
             value={form}
             onChange={(k, v) => set(k, v ? 1 : 0)}

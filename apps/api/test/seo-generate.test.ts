@@ -30,7 +30,7 @@ const SEO_THREAD = { tid: 500, subject: '新标题', username: 'admin', create_d
 /** 生成侧读取的 SELECT（须排在通用 bbs_thread/bbs_post 规则之前） */
 function seoRules(): SqlRule[] {
   return [
-    { test: /SELECT tid,subject,username,create_date,posts,views,ok,content_buy FROM bbs_thread/, first: () => ({ ...SEO_THREAD, content_buy: 0 }) },
+    { test: /SELECT tid,subject,username,create_date,posts,views,ok,content_buy,anonymous,anon_name FROM bbs_thread/, first: () => ({ ...SEO_THREAD, content_buy: 0 }) },
     { test: /SELECT message_fmt FROM bbs_post WHERE tid = \? ORDER BY pid ASC/, first: { message_fmt: '<p>正文</p>' } },
     { test: /SELECT v FROM bbs_kv WHERE k = \?/, first: { v: SETTING } },
     { test: /SELECT v FROM bbs_cache/, first: null },
@@ -195,7 +195,7 @@ describe('改名 SEO 重建队列（§20.2 C 档）', () => {
       { test: /SELECT v FROM bbs_kv WHERE k = \?/, first: (p: readonly unknown[]) => ({ v: String(p[0]) === QUEUE_KEY ? JSON.stringify(queue) : SETTING }) },
       { test: /REPLACE INTO bbs_kv/, rows: [] },
       { test: /SELECT tid FROM bbs_thread WHERE uid = \? AND tid > \? ORDER BY tid ASC LIMIT \?/, rows: (p: readonly unknown[]) => tids.filter((t) => t > Number(p[1])).slice(0, Number(p[2])).map((tid) => ({ tid })) },
-      { test: /SELECT tid,subject,username,create_date,posts,views,ok,content_buy FROM bbs_thread/, first: () => ({ ...SEO_THREAD, ok: over.threadOk ?? 1, content_buy: 0 }) },
+      { test: /SELECT tid,subject,username,create_date,posts,views,ok,content_buy,anonymous,anon_name FROM bbs_thread/, first: () => ({ ...SEO_THREAD, ok: over.threadOk ?? 1, content_buy: 0 }) },
       { test: /SELECT message_fmt FROM bbs_post WHERE tid = \? ORDER BY pid ASC/, first: { message_fmt: '<p>正文</p>' } },
       { test: /SELECT v FROM bbs_cache/, first: null },
       { test: /REPLACE INTO bbs_cache/, rows: [] },

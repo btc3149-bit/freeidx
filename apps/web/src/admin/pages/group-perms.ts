@@ -15,6 +15,8 @@ export const USER_PERMS = [
   { key: 'allowpost', labelKey: 'allow_post', fallback: 'Reply' },
   { key: 'allowattach', labelKey: 'allow_upload', fallback: 'Upload' },
   { key: 'allowdown', labelKey: 'allow_download', fallback: 'Download' },
+  /* 匿名发帖（idx_anon_post 插件）：组级功能位，不参与版块访问矩阵；勾选后还需插件中心启用该插件 */
+  { key: 'allowanonymous', labelKey: 'allow_anonymous', fallback: 'Anonymous posting' },
 ] as const satisfies readonly { key: GroupNumericKey; labelKey: string; fallback: string }[];
 
 export const MOD_PERMS = [
@@ -29,7 +31,7 @@ export const MOD_PERMS = [
 
 export const isModGid = (gid: number): boolean => gid >= 1 && gid <= 5;
 
-/** 提交口径：标量 + 5 项用户权限恒发，7 项版务位只给管理组（服务端也只收这一档） */
+/** 提交口径：标量 + 6 项用户权限恒发（含组级 allowanonymous），7 项版务位只给管理组（服务端也只收这一档） */
 export function toItem(r: GroupFullRow): GroupUpsertItem {
   const item: GroupUpsertItem = {
     gid: r.gid,
@@ -41,6 +43,7 @@ export function toItem(r: GroupFullRow): GroupUpsertItem {
     allowpost: r.allowpost,
     allowattach: r.allowattach,
     allowdown: r.allowdown,
+    allowanonymous: r.allowanonymous,
   };
   if (isModGid(r.gid)) for (const p of MOD_PERMS) item[p.key] = r[p.key];
   return item;

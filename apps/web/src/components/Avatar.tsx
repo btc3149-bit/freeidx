@@ -21,13 +21,15 @@ export function Avatar(props: {
   dim?: string;
   /** 圆角：默认圆形；lg = 10px 方角（主题“关于盘主”卡）；soft = 按比例的圆角方形（帖子列表头像） */
   radius?: 'full' | 'lg' | 'soft';
+  /** 指定图片地址（如预设头像 /avatars/7.png、匿名随机头像）：优先于 uid/avatar 拼出的直链 */
+  preset?: string;
   className?: string;
 }) {
-  const { uid, avatar, username, size = 3, dim, radius = 'full', className } = props;
+  const { uid, avatar, username, size = 3, dim, radius = 'full', preset, className } = props;
   const round = radius === 'full' ? 'rounded-full' : radius === 'lg' ? 'rounded-[10px]' : 'rounded-[22%]';
   const boxSize = dim ?? LEVEL[size];
   const box = { width: boxSize, height: boxSize, fontSize: `calc(${boxSize} * .45)` };
-  const url = avatarUrl(uid, avatar);
+  const url = preset || avatarUrl(uid, avatar);
   /* 列表页一屏可有数十个头像：统一 lazy + async 解码，避免首屏下方头像与主内容抢带宽
      （视口内的 lazy 图片浏览器仍会立即加载，顶部栏头像不受影响）；宽高已由 style 给定，无布局抖动 */
   if (!url) {

@@ -78,6 +78,8 @@ export interface GroupFullRow {
   allowbanuser: number;
   allowdeleteuser: number;
   allowviewip: number;
+  /** 匿名发帖（0035 allowanonymous）：1=该组可在 idx_anon_post 插件启用时匿名发帖 */
+  allowanonymous: number;
 }
 
 /** 版块表单提交的权限矩阵条目（gid<=0 的条目服务端静默丢弃） */
@@ -139,6 +141,8 @@ export interface GroupUpsertItem {
   allowbanuser?: number;
   allowdeleteuser?: number;
   allowviewip?: number;
+  /** 匿名发帖（0035）：所有用户组均可持久化，不限于 gid 1-5 */
+  allowanonymous?: number;
 }
 
 export interface PageData<T> {

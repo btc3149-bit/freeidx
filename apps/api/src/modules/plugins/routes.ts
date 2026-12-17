@@ -19,6 +19,7 @@ import { forumAccessUser } from '../../core/access';
 import { hasSeeCheck } from '../../core/check';
 import { checkinPlugin, checkinStatus, checkinToday, doCheckin, emptyWeek, loadCheckinRewards } from '../../extensions/checkin';
 import { loadRelatedConfig, queryRelatedThreads, relatedPlugin } from '../../extensions/related';
+import { isAnonymous } from '../../core/anon';
 import { INSERT_CODE_EXT_ID, INSERT_CODE_KEYS, QUICK_REPLY_EXT_ID, idxQuickReplyModule, idxInsertCodeModule } from '../../extensions/legacy-extensions';
 import { core, intParam, type ReadEnv } from '../shared';
 
@@ -98,9 +99,9 @@ export function pluginsRoutes(): Hono<ReadEnv> {
     ]);
     const ctx = makeAccessCtx(viewer, forumlist, grouplist);
     const thread = await db
-      .prepare<{ tid: number; fid: number; uid: number; tags: string }>('SELECT tid,fid,uid,tags FROM bbs_thread WHERE tid = ?')
+      .prepare<{ tid: number; fid: number; uid: number; tags: string; anonymous?: number }>('SELECT tid,fid,uid,tags,anonymous FROM bbs_thread WHERE tid = ?')
       .bind(tid)
-      .first<{ tid: number; fid: number; uid: number; tags: string }>();
+      .first<{ tid: number; fid: number; uid: number; tags: string; anonymous?: number }>();
     // 主题不存在或当前访问者无权阅读其版块：与详情页同一口径，直接空列表（不泄露其它版块内容）
     if (!thread || !forumAccessUser(ctx, Number(thread.fid), 'allowread')) return ok(c, 'ok', { data: empty });
     const readableFids = Object.keys(forumlist)
@@ -114,7 +115,8 @@ export function pluginsRoutes(): Hono<ReadEnv> {
     const list = await queryRelatedThreads(db, {
       tid,
       fid: Number(thread.fid),
-      uid: Number(thread.uid),
+      // 匿名主题不作为「同作者」关联源：否则相关列表会把同一作者的其他主题（含实名帖）串出来
+      uid: isAnonymous(thread) ? 0 : Number(thread.uid),
       tags,
       readableFids,
       viewerUid: viewer.uid,

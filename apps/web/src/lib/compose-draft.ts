@@ -14,6 +14,9 @@ export interface ComposeDraft {
   sellOn: boolean;
   sellNum: string;
   sellType: number;
+  /** 匿名发帖（idx_anon_post）：是否匿名 + 自定义匿名昵称 */
+  anonOn: boolean;
+  anonName: string;
   /** 最近一次保存时间（ms），仅用于「已存草稿」提示 */
   savedAt: number;
 }
@@ -42,6 +45,8 @@ export function readComposeDraft(uid: number): ComposeDraft | null {
       sellOn: o.sellOn === true,
       sellNum: typeof o.sellNum === 'string' ? o.sellNum : '',
       sellType: typeof o.sellType === 'number' ? o.sellType : 1,
+      anonOn: o.anonOn === true,
+      anonName: typeof o.anonName === 'string' ? o.anonName : '',
       savedAt: typeof o.savedAt === 'number' ? o.savedAt : 0,
     };
   } catch {

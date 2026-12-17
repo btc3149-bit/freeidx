@@ -44,6 +44,7 @@ function BLANK_GROUP(gid: number): GroupFullRow {
     allowbanuser: 0,
     allowdeleteuser: 0,
     allowviewip: 0,
+    allowanonymous: 0,
   };
 }
 

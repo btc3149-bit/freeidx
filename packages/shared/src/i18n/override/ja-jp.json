@@ -541,7 +541,14 @@
   "ban_until_label": "解除日時：{date}",
   "ban_reason_label": "理由：{reason}",
   "ban_permanent": "永久",
-  "compose_muted_hint": "アカウントは投稿禁止のため、現在スレッド作成・返信ができません。"
+  "compose_muted_hint": "アカウントは投稿禁止のため、現在スレッド作成・返信ができません。",
+  "anonymous_post_label": "匿名で投稿",
+  "anonymous_name_label": "匿名ニックネーム",
+  "anonymous_name_placeholder": "匿名ニックネーム（空欄時は {name}）",
+  "anonymous_badge": "匿名",
+  "anonymous_default_name": "匿名ユーザー",
+  "anonymous_card_hint": "このスレッドは匿名で投稿されました。投稿者情報は表示されません。",
+  "anonymous_hint": "投稿後はユーザー名・アイコン・プロフィールへのリンクが表示されず、アイコンはランダムに生成されます。"
  },
  "admin": {
   "site_text_i18n_title": "{field}の多言語設定",
@@ -1097,7 +1104,7 @@
   "user_resetpw_on": "パスワード再設定",
   "user_stats_line": "登録 {create_date} · 最終ログイン {login_date} · スレッド {threads} · 投稿 {posts} · ポイント {credits} · IP {create_ip}",
   "user_update_success": "更新に成功しました",
-  "user_username_hint": "最大16文字、空白不可",
+  "user_username_hint": "中国語または英字のみ（中国語は2文字以上、英語は6文字以上）、最大16文字",
   "v_apply_time": "申請日時",
   "v_cert_info": "認証情報",
   "v_confirm_reject": "拒否の備考（空欄可）：",
@@ -1282,6 +1289,7 @@
   "mcp_token_created": "トークンを作成しました。すぐにコピーしてください",
   "mcp_scope_read_hint": "フォーラム・スレッド・返信の一覧/閲覧、検索",
   "mcp_scope_write_hint": "スレッド作成と返信（フォーラム審査は従来どおり）",
-  "mcp_scope_admin_hint": "モデレーション（ピン留め・閉鎖・削除など）とフォーラム文案（概要・告知・SEO）の編集"
+  "mcp_scope_admin_hint": "モデレーション（ピン留め・閉鎖・削除など）とフォーラム文案（概要・告知・SEO）の編集",
+  "allow_anonymous": "匿名投稿"
  }
 }

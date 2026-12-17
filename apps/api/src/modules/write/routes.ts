@@ -23,7 +23,7 @@ import { ipToLong } from '../../core/auth/session';
 import { verifyTurnstile } from '../../core/turnstile';
 import { revokeAffectedUids, revokeForPostDelete, threadRevokeEntries, upgradeGroupsByCredits } from '../../core/points';
 import { associateAttachments } from '../attach/routes';
-import { localizeRemoteImages } from '../attach/remote';
+import { localizeRemoteImages, stripDeadImages } from '../attach/remote';
 import { scheduleSeo } from '../seo/generate';
 import { getExecCtx, intParam, patchRuntime, readJson, type ReadEnv } from '../shared';
 import {
@@ -31,6 +31,7 @@ import {
   createReplyCore,
   createThreadCore,
   emit,
+  extractAttachAids,
   extractImageUrls,
   extractSummary,
   loadAuthorRow,
@@ -100,6 +101,9 @@ async function createThread(c: Ctx): Promise<Response> {
       tags: (b as { tags?: unknown }).tags,
       lang: (b as { lang?: unknown }).lang,
       attachAids: b.attachAids ?? [],
+      // 匿名发帖（idx_anon_post）：严格布尔口径（1/'1' 兼容外部 JSON 客户端）
+      anonymous: b.anonymous === true || (b.anonymous as unknown) === 1 || (b.anonymous as unknown) === '1',
+      anonName: typeof b.anonName === 'string' ? b.anonName : '',
     },
     ipLongOf(c),
     t,
@@ -171,10 +175,12 @@ async function updatePost(c: Ctx): Promise<Response> {
   // 编辑上限 2048000（与创建上限 2028000 不一致，按既有行为保留）
   if (codeLen(message) > 2_048_000) throw new AppError(Code.FORM_MESSAGE_TOO_LONG, t('write.contentTooLong'));
 
-  // 外链图片转存：写时定稿前下载到 R2 并把 src 改写为站内地址（失败保留外链，不阻断编辑）
+  // 外链/内联图片转存：写时定稿前下载到 R2 并把 src 改写为站内地址（失败保留外链，不阻断编辑）
   const localized = await localizeRemoteImages({ db: core.db, env: c.env }, { uid: viewer.uid, message });
-  message = localized.message;
-  const attachAids = [...(b.attachAids ?? []), ...localized.aids];
+  // blob:/file: 地址服务端拿不到字节、读者也打不开 → 清掉，避免编辑后落库成 alt 裂图
+  message = stripDeadImages(localized.message);
+  // 正文里出现的 aid 一并关联（草稿恢复/外部客户端漏传 attachAids 时，图片否则只对作者可见）
+  const attachAids = [...new Set([...(b.attachAids ?? []), ...localized.aids, ...extractAttachAids(message)])];
 
   const doctype = Number(b.doctype ?? 0);
   const fmt = postMessageFmt({ message, doctype, quotepid: 0 }, viewer.gid);

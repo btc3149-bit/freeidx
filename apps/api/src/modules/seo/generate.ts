@@ -13,6 +13,7 @@ import { loadSetting } from '../../core/loaders';
 import { createApiT } from '../../core/i18n';
 import { getExtensions } from '../../core/extensions';
 import { escAttr } from '../../core/fmt';
+import { anonNameOf, isAnonymous } from '../../core/anon';
 import { canonicalBaseFromSetting } from '../../core/site';
 import { getExecCtx, redactPaidBlocks, stripPaidMarkers, type ReadEnv } from '../shared';
 import { newPageMeta, renderFallbackHtml } from './core';
@@ -34,6 +35,9 @@ interface ThreadSeoRow {
   content_buy: number;
   /** 审核位（tt_check）：非 1（待审/拒绝/回收站）不产出，且调用方删除旧产物 */
   ok: number;
+  /** 匿名发帖（0035）：SEO 静态页的作者署名改用匿名展示名 */
+  anonymous?: number;
+  anon_name?: string;
 }
 
 /** R2 key：与分发侧 prerender 读取的 `seo/{tid}.html` 完全一致 */
@@ -48,7 +52,7 @@ export async function generateThreadSeoHtml(deps: SeoDeps, tid: number): Promise
     const { db, cache, env } = deps;
     const th = await db
       .prepare<ThreadSeoRow>(
-        'SELECT tid,subject,username,create_date,posts,views,ok,content_buy FROM bbs_thread WHERE tid = ?',
+        'SELECT tid,subject,username,create_date,posts,views,ok,content_buy,anonymous,anon_name FROM bbs_thread WHERE tid = ?',
       )
       .bind(tid)
       .first<ThreadSeoRow>();
@@ -72,9 +76,11 @@ export async function generateThreadSeoHtml(deps: SeoDeps, tid: number): Promise
     await rt.bus.emit('render:head', meta);
 
     const date = new Date(th.create_date * 1000).toISOString();
+    // 匿名主题的作者署名只用匿名展示名，不得把真实用户名烧进可公开抓取的静态页
+    const authorName = isAnonymous(th) ? anonNameOf(th) : th.username;
     const body =
       `<main><article><h1>${escAttr(th.subject)}</h1>` +
-      `<p>${escAttr(t('seo.author', { name: th.username }))} · <time datetime="${date}">${date.slice(0, 10)}</time>` +
+      `<p>${escAttr(t('seo.author', { name: authorName }))} · <time datetime="${date}">${date.slice(0, 10)}</time>` +
       ` · ${escAttr(t('seo.replies', { n: th.posts }))} · ${escAttr(t('seo.views', { n: th.views }))}</p>` +
       // 静态页无购买态：付费主题剥离段内正文，免费主题仅去掉历史残留标记
       `<div>${

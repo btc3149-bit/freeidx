@@ -5,7 +5,8 @@
  *  - ≥768 侧栏常驻 220px，header/content/footer 一律 margin-left:220px，<768 侧栏平移出屏由顶栏按钮拉回；
  *  - 顶栏/页脚白底 + 发丝线；右下「回到顶部」圆形白钮（滚动 >0 淡入）；
  *  - 顶栏标题 = 所属侧栏菜单名（见 routeTitle：与侧栏共用同一份 MENU 文案），同一个值同时驱动 `<title>`。
- * 闸门四态：bootstrap 未 loaded → 占位；无前台会话 → 链前台登录；gid≠1 → 无权限卡；admin_at 过期由各页 ErrorState 就地唤起登录弹窗（AdminLoginModal）。
+ * 闸门（见 AdminGate.tsx）：bootstrap 未 loaded → 居中占位；未登录 → 只渲染登录框；gid≠1 → 无权限卡；
+ * 三者都不渲染侧栏/顶栏/页脚，骨架只给能进后台的站长看。admin_at 过期由各页 ErrorState 就地唤起登录弹窗（AdminLoginModal）。
  */
 import { Suspense, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
@@ -14,8 +15,9 @@ import { useAuth } from '../store/auth';
 import { Avatar } from '../components/Avatar';
 import { Icon, type IconName } from '../components/icons';
 import { useAdminDictReady, useAdminT, type AdminT } from './t';
-import { Card, ErrorState, cx } from './ui';
+import { Card, cx } from './ui';
 import { AdminLoginModal } from './AdminLoginModal';
+import { AdminGateLoading, AdminGateNotice, AdminLoginGate } from './AdminGate';
 import { PageLoading } from '../components/PageLoading';
 import brandWordmark from '../assets/brand-wordmark.svg';
 
@@ -155,17 +157,30 @@ export function AdminLayout() {
   const location = useLocation();
   const [open, setOpen] = useState(false);
   const title = routeTitle(location.pathname, t);
+  const isAdmin = Number(me?.gid) === GroupId.ADMIN;
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  /* `<title>` 取顶栏标题原值（无站点名后缀）。
-     现在只有「后台页面不存在」这类不属任何侧栏菜单的路径取到 null；SPA 只有一个 document，
-     留空会一直空到用户回前台，所以这里为空时退回站点名（§7 记为有意偏离）。 */
+  /* `<title>`：闸门外不暴露后台页名——加载中留站点名、未登录显示「管理登陆」；
+     进骨架后取顶栏标题（无站点名后缀）。只有「后台页面不存在」这类不属任何侧栏菜单的路径取到 null；
+     SPA 只有一个 document，留空会一直空到用户回前台，所以这里为空时退回站点名（§7 记为有意偏离）。 */
   useEffect(() => {
-    document.title = title ?? setting?.sitename ?? '';
-  }, [title, setting?.sitename]);
+    document.title = !loaded
+      ? (setting?.sitename ?? '')
+      : !me
+        ? t('admin_login', '管理登陆')
+        : (title ?? setting?.sitename ?? '');
+  }, [loaded, me, title, setting?.sitename, t]);
+
+  /* 闸门：未落地 → 居中占位；未登录 → 只渲染登录框；非管理员 → 无权限卡。
+     三者一律不渲染侧栏/顶栏/页脚（后台骨架只给能进后台的站长看）。 */
+  if (!loaded) return <AdminGateLoading />;
+  if (!me) return <AdminLoginGate />;
+  if (!isAdmin) {
+    return <AdminGateNotice title={t('admin_index_page', '后台')} message={t('no_privilege', '当前账号不是管理员，无法进入后台')} />;
+  }
 
   /* 顶栏图标钮：圆角方钮，hover 浅灰底，图标染墨色 */
   const headCls = 'flex h-[2.25rem] items-center rounded-[6px] px-2.5 text-ink-soft transition-colors hover:bg-canvas hover:text-ink';
@@ -242,22 +257,8 @@ export function AdminLayout() {
         <main id="body" className={cx('flex-1 bg-transparent', shift)}>
           {/* 内容区：全宽 + 现代留白（<md 16px，≥md 20px） */}
           <div className="w-full p-4 md:p-5">
-            {!loaded || !dictReady ? (
+            {!dictReady ? (
               <Card>{t('submiting', '加载中')}…</Card>
-            ) : !me ? (
-              <Card title={t('admin_login', '管理登陆')}>
-                <p className="text-sm text-muted">{t('for_safe_input_password_again', '为了您的安全，请再次输入账户密码')}</p>
-                <Link
-                  to="/login"
-                  className="mt-3 inline-flex rounded bg-brand px-3 py-[.375rem] text-white hover:bg-brand-hover"
-                >
-                  {t('login', '登录')}
-                </Link>
-              </Card>
-            ) : Number(me.gid) !== GroupId.ADMIN ? (
-              <Card title={t('admin_index_page', '后台')}>
-                <ErrorState error={new Error(t('no_privilege', '当前账号不是管理员，无法进入后台'))} />
-              </Card>
             ) : (
               /* 子页懒加载边界：页面 chunk 到达前只有内容区占位，侧栏/顶栏保持在位 */
               <Suspense fallback={<PageLoading label={t('loading', '加载中')} />}>

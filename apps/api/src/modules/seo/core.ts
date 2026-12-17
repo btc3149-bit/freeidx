@@ -27,6 +27,7 @@ import { loadSetting } from '../../core/loaders';
 import { createApiT } from '../../core/i18n';
 import { getExtensions } from '../../core/extensions';
 import { escAttr, iconLinkTags } from '../../core/fmt';
+import { anonNameOf, isAnonymous } from '../../core/anon';
 import type { ExtensionsRuntime } from '../../core/extensions/registry';
 import { classifyUserAgent, matchPolicyCrawler, pageRoute } from '../../core/crawler';
 import { canonicalBase } from '../../core/site';
@@ -173,8 +174,10 @@ async function buildFallback(
         posts: number;
         ok: number;
         content_buy: number;
+        anonymous?: number;
+        anon_name?: string;
       }>(
-        'SELECT subject,username,create_date,posts,ok,content_buy FROM bbs_thread WHERE tid = ?',
+        'SELECT subject,username,create_date,posts,ok,content_buy,anonymous,anon_name FROM bbs_thread WHERE tid = ?',
       )
       .bind(tid)
       .first<{
@@ -184,6 +187,8 @@ async function buildFallback(
         posts: number;
         ok: number;
         content_buy: number;
+        anonymous?: number;
+        anon_name?: string;
       }>();
     if (!th) return null; // 主题不存在 → 交回核心 404
     if (Number(th.ok) !== 1) return null; // tt_check：未过审/回收站主题不预渲染（爬虫落到 404）
@@ -192,9 +197,10 @@ async function buildFallback(
       .bind(tid)
       .first<{ message_fmt: string }>();
     const meta = newPageMeta('thread', rt, setting, { tid, seoTitle: th.subject, lastDate: th.create_date });
+    const authorName = isAnonymous(th) ? anonNameOf(th) : th.username;
     const body =
       `<main><article><h1>${escAttr(th.subject)}</h1>` +
-      `<p>${escAttr(t('seo.author', { name: th.username }))} · <time datetime="${new Date(th.create_date * 1000).toISOString()}">` +
+      `<p>${escAttr(t('seo.author', { name: authorName }))} · <time datetime="${new Date(th.create_date * 1000).toISOString()}">` +
       `${new Date(th.create_date * 1000).toISOString().slice(0, 10)}</time> · ${escAttr(t('seo.replies', { n: th.posts }))}</p>` +
       `<div>${
         Number(th.content_buy) > 0
@@ -255,7 +261,8 @@ async function buildFallback(
     if (!u) return null;
     const rows = await db
       .prepare<{ tid: number; subject: string }>(
-        'SELECT tid,subject FROM bbs_thread WHERE uid = ? AND ok = 1 ORDER BY tid DESC LIMIT 50',
+        // 公开用户页不得列出匿名主题，否则可借 SEO 用户页反查匿名作者
+        'SELECT tid,subject FROM bbs_thread WHERE uid = ? AND ok = 1 AND anonymous = 0 ORDER BY tid DESC LIMIT 50',
       )
       .bind(uid)
       .all();

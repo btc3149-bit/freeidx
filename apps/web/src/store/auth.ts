@@ -89,6 +89,8 @@ interface AuthState {
     seeCheck?: boolean;
     /** 预设头像路径（user.avatar_auto，如 /avatars/7.png；avatar=0 且已设预设时才下发） */
     avatar_auto?: string;
+    /** 匿名发帖可用（bootstrap 现算：idx_anon_post 插件启用 && 所在用户组 allowanonymous=1） */
+    allowAnonymous?: boolean;
     /** 主页背景预设编号（user.bgimg，'0'=默认 bg-0.png） */
     bgimg?: string;
   }) | null;

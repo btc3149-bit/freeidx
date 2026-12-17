@@ -540,7 +540,14 @@
   "ban_until_label": "Entsperrung: {date}",
   "ban_reason_label": "Grund: {reason}",
   "ban_permanent": "Dauerhaft",
-  "compose_muted_hint": "Ihr Konto ist stummgeschaltet; Beiträge und Antworten sind vorübergehend deaktiviert."
+  "compose_muted_hint": "Ihr Konto ist stummgeschaltet; Beiträge und Antworten sind vorübergehend deaktiviert.",
+  "anonymous_post_label": "Anonym veröffentlichen",
+  "anonymous_name_label": "Anonymer Name",
+  "anonymous_name_placeholder": "Anonymer Name (Standard: {name})",
+  "anonymous_badge": "Anonym",
+  "anonymous_default_name": "Anonymer Benutzer",
+  "anonymous_card_hint": "Dieses Thema wurde anonym veröffentlicht. Angaben zum Autor sind ausgeblendet.",
+  "anonymous_hint": "Nach dem Veröffentlichen werden Benutzername, Avatar und Profillink ausgeblendet; der Avatar wird zufällig erzeugt."
  },
  "admin": {
   "site_text_i18n_title": "{field} in mehreren Sprachen",
@@ -1096,7 +1103,7 @@
   "user_resetpw_on": "Passwort zurücksetzen",
   "user_stats_line": "Registriert {create_date} · Letzte Anmeldung {login_date} · Themen {threads} · Beiträge {posts} · Punkte {credits} · IP {create_ip}",
   "user_update_success": "Erfolgreich aktualisiert",
-  "user_username_hint": "Maximal 16 Zeichen, keine Leerzeichen",
+  "user_username_hint": "Nur chinesische oder englische Buchstaben (mindestens 2 chinesische Zeichen oder 6 englische Buchstaben), maximal 16 Zeichen",
   "v_apply_time": "Beantragt am",
   "v_cert_info": "Verifizierungsinformationen",
   "v_confirm_reject": "Ablehnungskommentar (optional):",
@@ -1281,6 +1288,7 @@
   "mcp_token_created": "Token erstellt – jetzt kopieren",
   "mcp_scope_read_hint": "Foren, Themen, Antworten auflisten und lesen, Suche",
   "mcp_scope_write_hint": "Themen und Antworten erstellen (Foren-Moderation gilt weiter)",
-  "mcp_scope_admin_hint": "Moderation: anpinnen, schließen, löschen – sowie Forumtexte (Kurzbeschreibung, Ankündigung, SEO) bearbeiten"
+  "mcp_scope_admin_hint": "Moderation: anpinnen, schließen, löschen – sowie Forumtexte (Kurzbeschreibung, Ankündigung, SEO) bearbeiten",
+  "allow_anonymous": "Anonyme Beiträge"
  }
 }

@@ -400,6 +400,10 @@ export interface LatestComment {
   uid: number;
   username: string;
   avatar: number;
+  /** 匿名楼层（0035）：uid=0 + 匿名展示名，不链接用户主页 */
+  anonymous?: boolean;
+  /** 匿名随机预设头像（/avatars/N.png） */
+  avatar_auto?: string;
   /** 去标签正文摘要（≤25 字） */
   text: string;
   createDate: number;

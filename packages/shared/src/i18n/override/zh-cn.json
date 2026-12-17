@@ -540,7 +540,14 @@
   "ban_until_label": "解封时间：{date}",
   "ban_reason_label": "原因：{reason}",
   "ban_permanent": "永久",
-  "compose_muted_hint": "账号处于禁言状态，暂时无法发帖或回帖。"
+  "compose_muted_hint": "账号处于禁言状态，暂时无法发帖或回帖。",
+  "anonymous_post_label": "匿名发帖",
+  "anonymous_name_label": "匿名昵称",
+  "anonymous_name_placeholder": "匿名昵称（留空默认：{name}）",
+  "anonymous_badge": "匿名",
+  "anonymous_default_name": "匿名用户",
+  "anonymous_card_hint": "该主题由匿名用户发布，作者信息已隐藏",
+  "anonymous_hint": "发帖后不显示您的用户名、头像和主页入口，头像随机生成"
  },
  "admin": {
   "site_text_i18n_title": "{field}多语言",
@@ -1096,7 +1103,7 @@
   "user_resetpw_on": "找回密码",
   "user_stats_line": "注册 {create_date} · 最近登录 {login_date} · 主题 {threads} · 回帖 {posts} · 积分 {credits} · 注册 IP {create_ip}",
   "user_update_success": "更新成功",
-  "user_username_hint": "最长 16 个字符，不能含空格",
+  "user_username_hint": "仅限中英文，中文至少 2 位、英文至少 6 位，最长 16 位",
   "v_apply_time": "申请时间",
   "v_cert_info": "认证信息",
   "v_confirm_reject": "拒绝备注（可留空）：",
@@ -1281,6 +1288,7 @@
   "mcp_token_created": "令牌已创建，请立即复制",
   "mcp_scope_read_hint": "列出/阅读版块、主题、回复、搜索",
   "mcp_scope_write_hint": "发帖与回帖（版块审核照常生效）",
-  "mcp_scope_admin_hint": "置顶/关闭/删除等版务动作，以及版块文案（简介/公告/SEO）配置"
+  "mcp_scope_admin_hint": "置顶/关闭/删除等版务动作，以及版块文案（简介/公告/SEO）配置",
+  "allow_anonymous": "匿名发帖"
  }
 }

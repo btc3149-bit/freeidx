@@ -42,6 +42,8 @@ const EXT_ICONS: Record<string, ExtIconMeta> = {
   idx_quick_reply: { icon: 'chat_bubbles', tint: 'bg-[#d97706]/10 text-[#d97706] ring-[#d97706]/15' },
   // 插入代码（代码尖括号）
   idx_insert_code: { icon: 'code', tint: 'bg-[#475569]/10 text-[#475569] ring-[#475569]/15' },
+  // 匿名发帖（盾牌/隐身，青绿）
+  idx_anon_post: { icon: 'shield', tint: 'bg-[#0f766e]/10 text-[#0f766e] ring-[#0f766e]/15' },
   // 简蓝主题（插件中心列表隐藏，详情页仍会用到）
   light: { icon: 'sun', tint: 'bg-[#f59e0b]/10 text-[#f59e0b] ring-[#f59e0b]/15' },
 };

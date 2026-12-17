@@ -109,6 +109,13 @@ export function ComposePage() {
   const [sellOn, setSellOn] = useState(false);
   const [sellNum, setSellNum] = useState('');
   const [sellType, setSellType] = useState(1);
+  /* 匿名发帖（idx_anon_post）：me.allowAnonymous 由 bootstrap 现算（插件启用 && 所在组 allowanonymous=1）；
+     插件启用时 bootstrap ext 里带默认匿名昵称（用户留空时使用）。 */
+  const canAnon = me?.allowAnonymous === true;
+  const anonExt = useAuth((s) => s.ext?.['idx_anon_post'] as { defaultName?: string } | undefined);
+  const anonDefaultName = String(anonExt?.defaultName ?? '').trim() || t('anonymous_default_name');
+  const [anonOn, setAnonOn] = useState(false);
+  const [anonName, setAnonName] = useState('');
   /* 标签（idx_tag）：多选 ≤4，随 createThread 提交 */
   const [selTags, setSelTags] = useState<string[]>([]);
   /* 内容语言：'' = 自动识别（按标题+正文），用户可手动覆盖；正文由 Composer onChange 回传 */
@@ -164,6 +171,8 @@ export function ComposePage() {
         tags: selTags,
         // 内容语言：版块绑定优先（服务端强制），否则手动选择，最后用前端预判结果（与服务端检测同源同实现）
         lang: boundLang || langSel || detected || undefined,
+        // 匿名发帖：仅在服务端下发可用时提交（插件/用户组双闸门由服务端复核）
+        ...(canAnon && anonOn ? { anonymous: true, anonName: anonName.trim() || undefined } : {}),
       }),
     onSuccess: (d) => {
       /* 发布成功：先清本地草稿，再跳详情（否则下次进发帖页会把已发布的内容又恢复出来） */
@@ -191,6 +200,8 @@ export function ComposePage() {
     setSellOn(d.sellOn);
     setSellNum(d.sellNum);
     setSellType(d.sellType);
+    setAnonOn(d.anonOn);
+    setAnonName(d.anonName);
     setDraftAt(d.savedAt);
   }, [loaded, me]);
 
@@ -216,11 +227,13 @@ export function ComposePage() {
           sellOn,
           sellNum,
           sellType,
+          anonOn: canAnon && anonOn,
+          anonName,
         }),
       );
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [loaded, me, subject, body, langSel, selTags, pickedFid, sellOn, sellNum, sellType]);
+  }, [loaded, me, subject, body, langSel, selTags, pickedFid, sellOn, sellNum, sellType, canAnon, anonOn, anonName]);
 
   // bootstrap 未完成前 me 必为 null，先等加载，避免首帧闪「请先登录」
   if (!loaded) return null;
@@ -472,6 +485,33 @@ export function ComposePage() {
                       </option>
                     ))}
                   </select>
+                )}
+              </>
+            )}
+            {/* 匿名发帖（idx_anon_post）：插件启用且所在用户组开通权限时显示；勾选后可自定义匿名昵称 */}
+            {canAnon && (
+              <>
+                <label
+                  className="flex cursor-pointer select-none items-center gap-1.5 text-ink-soft"
+                  title={t('anonymous_hint')}
+                >
+                  <input
+                    type="checkbox"
+                    className="size-4 cursor-pointer accent-brand"
+                    checked={anonOn}
+                    onChange={(e) => setAnonOn(e.target.checked)}
+                  />
+                  {t('anonymous_post_label')}
+                </label>
+                {anonOn && (
+                  <input
+                    className={cx(selectCls, 'h-[33px] w-[12.5rem] px-2')}
+                    maxLength={20}
+                    value={anonName}
+                    onChange={(e) => setAnonName(e.target.value)}
+                    placeholder={t('anonymous_name_placeholder', { name: anonDefaultName })}
+                    aria-label={t('anonymous_name_label')}
+                  />
                 )}
               </>
             )}

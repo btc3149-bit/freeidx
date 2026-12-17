@@ -83,7 +83,7 @@ describe('用户管理（T3-6）', () => {
     const dup = rs.find((x) => String(x.test) === '/SELECT uid FROM bbs_user WHERE email = \\?/')!;
     dup.first = { uid: 42 };
     const { env, calls } = makeEnv(rs);
-    const res = await app.request('/api/admin/users', { method: 'POST', headers: wh(await token()), body: JSON.stringify({ email: 'dup@user.com', username: 'ok', password: PWH }) }, env);
+    const res = await app.request('/api/admin/users', { method: 'POST', headers: wh(await token()), body: JSON.stringify({ email: 'dup@user.com', username: 'okuser', password: PWH }) }, env);
     expect((await jsonOf(res)).code).toBe(Code.FORM_EMAIL_EXISTS);
     expect(calls.some((c) => /INSERT INTO bbs_user/.test(c.sql))).toBe(false);
   });

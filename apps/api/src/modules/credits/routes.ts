@@ -22,6 +22,7 @@ import { creditTypeCol, creditTypeLabel, loadCreditsRules, upgradeGroupByCredits
 import { API_MESSAGES, type ApiT } from '../../core/i18n';
 import { loadForumlist, loadGrouplist, loadViewer, makeAccessCtx } from '../../core/loaders';
 import { forumAccessMod, threadListAccessFilter } from '../../core/access';
+import { publicAuthor } from '../../core/anon';
 import { toListItem } from '../my/routes';
 import { hasSeeCheck } from '../../core/check';
 import { getExtensions } from '../../core/extensions';
@@ -171,11 +172,11 @@ async function threadPaylist(c: Ctx): Promise<Response> {
   if (v.uid <= 0) throw new AppError(Code.NOT_LOGIN, t('credits.loginForPaylist'));
   const tid = intParam(c.req.param('tid'));
   const thread = await db
-    .prepare<{ tid: number; fid: number; uid: number; subject: string; username: string; avatar: number; content_buy: number; content_buy_type: number }>(
-      'SELECT tid,fid,uid,subject,username,avatar,content_buy,content_buy_type FROM bbs_thread WHERE tid = ?',
+    .prepare<{ tid: number; fid: number; uid: number; subject: string; username: string; avatar: number; content_buy: number; content_buy_type: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>(
+      'SELECT tid,fid,uid,subject,username,avatar,content_buy,content_buy_type,anonymous,anon_name,anon_avatar FROM bbs_thread WHERE tid = ?',
     )
     .bind(tid)
-    .first<{ tid: number; fid: number; uid: number; subject: string; username: string; avatar: number; content_buy: number; content_buy_type: number }>();
+    .first<{ tid: number; fid: number; uid: number; subject: string; username: string; avatar: number; content_buy: number; content_buy_type: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>();
   if (!thread) throw new AppError(Code.NOT_FOUND, t('common.threadNotFound'));
 
   // 买家清单含逐笔 uid/昵称/时间：与前端入口一致——仅作者、已购者、审核（see_check）与版务可见。
@@ -209,14 +210,18 @@ async function threadPaylist(c: Ctx): Promise<Response> {
     .all();
 
   const creditType = creditTypeCol(Number(thread.content_buy_type)) ? Number(thread.content_buy_type) : 1;
+  /* 匿名主题（0035）：购买记录弹层里也不得回显真实作者（买家也能打开本接口） */
+  const shown = publicAuthor(thread, { uid: Number(thread.uid), username: String(thread.username), avatar: Number(thread.avatar) });
   return ok(c, 'ok', {
     data: {
       thread: {
         tid: thread.tid,
         subject: thread.subject,
-        uid: thread.uid,
-        username: thread.username,
-        avatar: thread.avatar,
+        uid: shown.uid,
+        username: shown.username,
+        avatar: shown.avatar,
+        ...(shown.anonymous ? { anonymous: true } : {}),
+        ...(shown.avatar_auto ? { avatar_auto: shown.avatar_auto } : {}),
       },
       count: total,
       contentBuy: Number(thread.content_buy ?? 0),

@@ -14,6 +14,7 @@ import { remember } from '../../core/cache';
 import { unescapeHtmlEntities } from '../../core/fmt';
 import { getEmailProvider } from '../../core/email';
 import { getExtensions } from '../../core/extensions';
+import { ANON_EXT_ID } from '../../extensions/anon-post';
 import { loadThemeId } from '../../core/theme';
 import { ok } from '../../middleware/envelope';
 import { core, avatarAutoOf, type ReadEnv } from '../shared';
@@ -77,6 +78,8 @@ export function bootstrapRoutes(): Hono<ReadEnv> {
       creditsto: Number(g.creditsto),
       /** tt_credits：发帖页「支付」设置仅对该位置 1 的用户组渲染 */
       allowsell: Number(g.allowsell ?? 0),
+      /** 匿名发帖（0035）：该组是否开通匿名发帖权限（还需插件已启用，见 me.allowAnonymous） */
+      allowanonymous: Number(g.allowanonymous ?? 0),
     }));
 
     /**
@@ -149,6 +152,15 @@ export function bootstrapRoutes(): Hono<ReadEnv> {
     const ext: Record<string, unknown> = {};
     await rt.bus.emit('bootstrap:contribute', { payload: ext });
 
+    /* 匿名发帖可用性：插件已启用（rt.enabledIds）且所在用户组 allowanonymous=1，双条件同时满足；
+       前端发帖页据此渲染匿名选项，服务端写路径仍独立复核同一口径。 */
+    const meOut = me
+      ? {
+          ...me,
+          allowAnonymous: rt.enabledIds.includes(ANON_EXT_ID) && Number(grouplist[me.gid]?.allowanonymous ?? 0) === 1,
+        }
+      : null;
+
     return ok(c, 'ok', {
       // mailOn 现算后覆盖：setting 本身是缓存对象，不得就地改写（L0/L1 共享）
       data: {
@@ -156,7 +168,7 @@ export function bootstrapRoutes(): Hono<ReadEnv> {
         setting: { ...setting, mailOn },
         forumlist: nodes,
         grouplist: groups,
-        me,
+        me: meOut,
         runtime,
         ext,
         theme,
@@ -193,6 +205,8 @@ interface BootstrapMe {
   banReason: string;
   seeCheck: boolean;
   v: string;
+  /** 匿名发帖可用（bootstrap 现算：插件启用 && 该用户组 allowanonymous=1） */
+  allowAnonymous?: boolean;
 }
 
 /**

@@ -242,6 +242,8 @@ export function adminUserRoutes(): Hono<ReadEnv> {
       const creditsto = Number(it.creditsto ?? 0) || 0;
       const row: Record<string, number> = { creditsfrom, creditsto };
       for (const p of USER_PERMS) row[p] = as01(it[p]);
+      // 匿名发帖功能位（0035）：组级权限，所有用户组都可持久化（不参与版块访问矩阵）
+      row.allowanonymous = as01(it.allowanonymous);
       // §D.8#5：仅 gid 1-5 保存版务位，自定义组静默丢弃
       if (gid >= 1 && gid <= 5) for (const p of MOD_PERMS) row[p] = as01(it[p]);
 

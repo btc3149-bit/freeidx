@@ -12,6 +12,7 @@ import { Code, PageSize, type ThreadListItem } from '@freeidx/shared';
 import { AppError, ok } from '../../middleware/envelope';
 import { loadViewer, loadGrouplist, loadForumlist, makeAccessCtx } from '../../core/loaders';
 import { threadListAccessFilter } from '../../core/access';
+import { isAnonymous, publicAuthor } from '../../core/anon';
 import { remember } from '../../core/cache';
 import { USER_PUBLIC_COLS, THREAD_LIST_COLS_T } from '../../core/db/columns';
 import { cursorCond } from '../../core/db/paginate';
@@ -361,27 +362,36 @@ async function toggleFavorite(c: Ctx): Promise<Response> {
   return ok(c, existing ? t('my.favoriteCancelled') : t('my.favorited'), { data: { favorited: !existing, favorites: Number(cnt?.c ?? 0) } });
 }
 
-/** 主题行投影 → 列表 DTO（与首页列表同构：ok/付费/标签/图片组一并对齐，前端 ThreadList 直接复用） */
+/** 主题行投影 → 列表 DTO（与首页列表同构：ok/付费/标签/图片组一并对齐，前端 ThreadList 直接复用）；
+ *  匿名主题（0035）走 core/anon.publicAuthor 脱敏，绝不透出真实作者。 */
 export function toListItem(x: Record<string, unknown>): ThreadListItem & { create_date: number; last_date: number } {
   const s = (k: string) => String(x[k] ?? '');
   const n = (k: string) => Number(x[k] ?? 0);
+  const anon = isAnonymous({ anonymous: x.anonymous as number | undefined });
+  const shown = publicAuthor(
+    { anonymous: x.anonymous as number | undefined, anon_name: x.anon_name as string | undefined, anon_avatar: x.anon_avatar as string | undefined },
+    { uid: n('uid'), username: s('username'), avatar: n('avatar') },
+  );
+  const hideLast = anon && n('lastuid') === n('uid');
   return {
     tid: n('tid'),
     fid: n('fid'),
     top: n('top') as ThreadListItem['top'],
     digest: n('digest') as ThreadListItem['digest'],
     closed: n('closed') as ThreadListItem['closed'],
-    uid: n('uid'),
-    username: s('username'),
-    avatar: n('avatar'),
+    uid: shown.uid,
+    username: shown.username,
+    avatar: shown.avatar,
+    ...(shown.anonymous ? { anonymous: true } : {}),
+    ...(shown.avatar_auto ? { avatar_auto: shown.avatar_auto } : {}),
     subject: s('subject'),
     posts: n('posts'),
     views: n('views'),
     images: n('images'),
     files: n('files'),
     lastpid: n('lastpid'),
-    lastuid: n('lastuid'),
-    lastusername: s('lastusername'),
+    lastuid: hideLast ? 0 : n('lastuid'),
+    lastusername: hideLast ? '' : s('lastusername'),
     createDate: n('create_date'),
     lastDate: n('last_date'),
     create_date: n('create_date'),
@@ -596,7 +606,7 @@ async function myFollowingStream(c: Ctx) {
               t.username AS thread_username, t.avatar AS thread_avatar
        FROM bbs_post p INNER JOIN bbs_thread t ON t.tid = p.tid
        WHERE p.uid IN (SELECT f.followee_uid FROM bbs_follow f WHERE f.follower_uid = ? AND f.show_dynamic = 1)
-         AND p.ok = 1 AND t.ok = 1 ${cur.where} ${cur.order} LIMIT ?`,
+         AND p.ok = 1 AND t.ok = 1 AND p.anonymous = 0 ${cur.where} ${cur.order} LIMIT ?`,
     )
     .bind(v.uid, ...cur.params, size)
     .all();

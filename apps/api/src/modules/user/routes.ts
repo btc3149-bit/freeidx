@@ -13,6 +13,7 @@ import { THREAD_LIST_COLS, USER_PUBLIC_COLS, T } from '../../core/db/columns';
 import { cursorCond } from '../../core/db/paginate';
 import { postListAccessFilter, threadListAccessFilter, type AccessCtx } from '../../core/access';
 import { loadForumlist, loadGrouplist, loadViewer, makeAccessCtx } from '../../core/loaders';
+import { isAnonymous, publicAuthor } from '../../core/anon';
 import { core, intParam, avatarAutoOf, type ReadEnv } from '../shared';
 
 /** 在线口径：bbs_session.last_date 距今 15 分钟内（与 /api/online 列表同源表） */
@@ -36,17 +37,19 @@ async function fetchReplies(
   ctx: AccessCtx,
   uid: number,
   beforePid: number | undefined,
-  opts: { includeUnapproved?: boolean } = {},
+  opts: { includeUnapproved?: boolean; excludeAnonymous?: boolean } = {},
 ): Promise<ReplyRow[]> {
   const size = PageSize.USER_THREAD_LIST;
   const cur = cursorCond({ column: 'mp.pid', size, before: beforePid, desc: true });
   // 公开主页只展示已过审回帖；「我的回帖」允许本人看到自己的待审/被拒内容（仍排除回收站）
   const okCond = opts.includeUnapproved ? 'AND p.ok <> -2' : 'AND p.ok = 1';
+  // 公开主页（他人可见）必须过滤匿名楼层：匿名首帖也在 bbs_mypost 里，否则会按真实 uid 展示并泄露作者
+  const anonCond = opts.excludeAnonymous ? 'AND p.anonymous = 0' : '';
   const r = await db
     .prepare<ReplyRow>(
       `SELECT p.pid,p.tid,p.uid,p.create_date,p.message_fmt,t.fid,t.top,t.subject
        FROM bbs_mypost mp JOIN bbs_post p ON p.pid = mp.pid JOIN bbs_thread t ON t.tid = mp.tid
-       WHERE mp.uid = ? ${okCond} ${cur.where} ${cur.order} LIMIT ?`,
+       WHERE mp.uid = ? ${okCond} ${anonCond} ${cur.where} ${cur.order} LIMIT ?`,
     )
     .bind(uid, ...cur.params, size)
     .all();
@@ -165,37 +168,52 @@ export function userRoutes(): Hono<ReadEnv> {
     ]);
     const ctx = makeAccessCtx(viewer, forumlist, grouplist);
     const cur = cursorCond({ column: 'tid', size, before: beforeTid, desc: true });
+    /* 匿名主题（0035）只能被作者本人在「我的主题」看到（仍以匿名身份展示）；
+       对任何其他访问者（含游客）一律从用户主页列表排除，防止通过主页反查匿名作者。 */
+    const includeAnon = viewer.uid > 0 && viewer.uid === uid;
+    const anonCond = includeAnon ? '' : 'AND anonymous = 0';
     const r = await db
       .prepare<Record<string, number | string>>(
         // 公开主页只展示已过审主题：待审/被拒/回收站内容不得占用游标配额
-        `SELECT ${THREAD_LIST_COLS} FROM ${T} WHERE uid = ? AND ok = 1 ${cur.where} ${cur.order} LIMIT ?`,
+        `SELECT ${THREAD_LIST_COLS} FROM ${T} WHERE uid = ? AND ok = 1 ${anonCond} ${cur.where} ${cur.order} LIMIT ?`,
       )
       .bind(uid, ...cur.params, size)
       .all();
-    const rows = r.results.map((x) => ({
-      tid: Number(x.tid),
-      fid: Number(x.fid),
-      top: Number(x.top),
-      digest: Number(x.digest),
-      closed: Number(x.closed),
-      uid: Number(x.uid),
-      username: String(x.username),
-      avatar: Number(x.avatar),
-      subject: String(x.subject),
-      posts: Number(x.posts),
-      views: Number(x.views),
-      images: Number(x.images),
-      files: Number(x.files),
-      lastpid: Number(x.lastpid),
-      lastuid: Number(x.lastuid),
-      lastusername: String(x.lastusername),
-      create_date: Number(x.create_date),
-      last_date: Number(x.last_date),
-    }));
+    const rows = r.results.map((x) => {
+      const anon = isAnonymous(x as { anonymous?: number });
+      const shown = publicAuthor(x as { anonymous?: number; anon_name?: string; anon_avatar?: string }, {
+        uid: Number(x.uid),
+        username: String(x.username),
+        avatar: Number(x.avatar),
+      });
+      const hideLast = anon && Number(x.lastuid) === Number(x.uid);
+      return {
+        tid: Number(x.tid),
+        fid: Number(x.fid),
+        top: Number(x.top),
+        digest: Number(x.digest),
+        closed: Number(x.closed),
+        uid: shown.uid,
+        username: shown.username,
+        avatar: shown.avatar,
+        ...(shown.anonymous ? { anonymous: true } : {}),
+        ...(shown.avatar_auto ? { avatar_auto: shown.avatar_auto } : {}),
+        subject: String(x.subject),
+        posts: Number(x.posts),
+        views: Number(x.views),
+        images: Number(x.images),
+        files: Number(x.files),
+        lastpid: Number(x.lastpid),
+        lastuid: hideLast ? 0 : Number(x.lastuid),
+        lastusername: hideLast ? '' : String(x.lastusername),
+        create_date: Number(x.create_date),
+        last_date: Number(x.last_date),
+      };
+    });
     const list0 = threadListAccessFilter(ctx, rows);
-    // 作者 V 头衔 + 预设头像：本列表全部同一位作者，单查一次随行下发
+    // 作者 V 头衔 + 预设头像：本列表全部同一位作者，单查一次随行下发（匿名行不补，避免覆盖匿名头像/头衔）
     const author =
-      list0.length && uid > 0
+      list0.some((x) => !x.anonymous) && uid > 0
         ? await db
             .prepare<{ v: string; avatar: number; avatar_auto: string }>('SELECT v,avatar,avatar_auto FROM bbs_user WHERE uid = ?')
             .bind(uid)
@@ -207,8 +225,12 @@ export function userRoutes(): Hono<ReadEnv> {
       ...x,
       createDate: x.create_date,
       lastDate: x.last_date,
-      ...(authorV !== '0' ? { uv: authorV } : {}),
-      ...(authorAuto ? { avatar_auto: authorAuto } : {}),
+      ...(x.anonymous
+        ? {}
+        : {
+            ...(authorV !== '0' ? { uv: authorV } : {}),
+            ...(authorAuto ? { avatar_auto: authorAuto } : {}),
+          }),
     }));
     // 游标口径（before_tid + nextCursor）：不返回 totalPage——固定 1 会让前端页码组件误判总页数，
     // 与 /api/my/favorites 等游标端点保持一致（只给 list/size/nextCursor）。
@@ -228,7 +250,8 @@ export function userRoutes(): Hono<ReadEnv> {
       loadViewer(cache, db, c),
     ]);
     const ctx = makeAccessCtx(viewer, forumlist, grouplist);
-    const list = await fetchReplies(db, ctx, uid, beforePid);
+    // 公开回帖列表排除匿名楼层（匿名首帖同样在 mypost 倒排中）
+    const list = await fetchReplies(db, ctx, uid, beforePid, { excludeAnonymous: true });
     return ok(c, 'ok', { data: { list, size: PageSize.USER_THREAD_LIST, nextCursor: list.at(-1)?.pid } });
   });
 

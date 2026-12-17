@@ -47,14 +47,20 @@ function AggEmpty({ text }: { text: string }) {
   return <li className="py-6 text-center text-xs text-lt-grey">{text}</li>;
 }
 
-/** 主题行：头像 + 标题链接 + 右侧灰色时间 */
+/** 主题行：头像 + 标题链接 + 右侧灰色时间（匿名主题：与正常用户同构，uid=0 不链用户主页） */
 function AggThreadRow({ th }: { th: ThreadListItem }) {
   return (
     <li className="zh-rank-row flex items-center justify-between gap-2">
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        <Link to={`/user/${th.uid}`} className="shrink-0" tabIndex={-1} aria-label={th.username}>
-          <Avatar uid={th.uid} avatar={th.avatar} username={th.username} size={1} />
-        </Link>
+        {th.uid > 0 ? (
+          <Link to={`/user/${th.uid}`} className="shrink-0" tabIndex={-1} aria-label={th.username}>
+            <Avatar uid={th.uid} avatar={th.avatar} username={th.username} size={1} preset={th.avatar_auto} />
+          </Link>
+        ) : (
+          <span className="shrink-0" aria-label={th.username}>
+            <Avatar uid={0} avatar={0} username={th.username} size={1} preset={th.avatar_auto} />
+          </span>
+        )}
         <Link to={`/thread/${th.tid}`} title={th.subject} className="min-w-0 truncate text-xs text-foreground transition-colors hover:text-brand">
           {th.subject}
         </Link>
@@ -64,15 +70,22 @@ function AggThreadRow({ th }: { th: ThreadListItem }) {
   );
 }
 
-/** 评论行：头像 + 粗体昵称 + 去标签摘要 + 右侧灰色时间 */
+/** 评论行：头像 + 粗体昵称 + 去标签摘要 + 右侧灰色时间（匿名楼层：与正常用户同构，uid=0 不链用户主页） */
 function AggCommentRow({ it }: { it: LatestComment }) {
   return (
     <li className="zh-rank-row flex items-center justify-between gap-2">
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
-        <Link to={`/user/${it.uid}`} className="flex shrink-0 items-center gap-1" tabIndex={-1} aria-label={it.username}>
-          <Avatar uid={it.uid} avatar={it.avatar} username={it.username} size={1} />
-          <span className="text-xs font-bold text-foreground">{it.username}</span>
-        </Link>
+        {it.uid > 0 ? (
+          <Link to={`/user/${it.uid}`} className="flex shrink-0 items-center gap-1" tabIndex={-1} aria-label={it.username}>
+            <Avatar uid={it.uid} avatar={it.avatar} username={it.username} size={1} preset={it.avatar_auto} />
+            <span className="text-xs font-bold text-foreground">{it.username}</span>
+          </Link>
+        ) : (
+          <span className="flex shrink-0 items-center gap-1" aria-label={it.username}>
+            <Avatar uid={0} avatar={0} username={it.username} size={1} preset={it.avatar_auto} />
+            <span className="text-xs font-bold text-foreground">{it.username}</span>
+          </span>
+        )}
         <Link to={`/thread/${it.tid}`} title={it.text} className="min-w-0 truncate text-xs text-foreground transition-colors hover:text-brand">
           {it.text}
         </Link>

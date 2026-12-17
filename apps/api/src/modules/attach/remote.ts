@@ -1,9 +1,13 @@
 /**
- * 外链图片本地化（R2 转存）：正文里 `<img src="http(s)://…">` 在写时定稿前下载并转存到 R2
- * （tmp/ 暂存 + bbs_attach.status=0），再把 src 重写为 `/api/attachments/:aid/preview`，
- * 随 associateAttachments() 走正常的 tmp→attach 迁移、计数、删除与 GC。
+ * 正文内嵌图片写时落盘（R2 本地化）：
+ *  - 外链 `<img src="http(s)://…">`：下载字节转存 R2（tmp/ 暂存 + bbs_attach.status=0）；
+ *  - 内联 `<img src="data:image/…;base64,…">`：解码字节转存 R2（同样的 tmp/ 记录）；
+ * 两者都把 src 重写为 `/api/attachments/:aid/preview`，随 associateAttachments() 走正常的
+ * tmp→attach 迁移、计数、删除与 GC。
  *
- * 为什么不放前端：跨域图片受 CORS 限制，浏览器读不到字节；只有服务端能可靠转存。
+ * 为什么不放前端：跨域图片受 CORS 限制，浏览器读不到字节；而 data: 图在写时定稿会被
+ * img 白名单拦掉（基带 `=` 补位不在白名单字符集内），非管理员一发帖就成空 src 裂图——只有服务端
+ * 统一转存才能让「粘贴进来的图」对所有读者都可见。
  * 为什么写时做：本项目读路径零二次清洗（写时定稿），改写必须发生在 postMessageFmt 之前，
  * 且 message / message_fmt / image_urls / summary / SEO 都基于改写后的正文。
  *
@@ -14,7 +18,7 @@
  *  - 单张 ≤10MB、单帖 ≤5 张 / 总量 ≤24MB、10s 超时、并发 3；
  *    （每张 = 1 fetch + 1 R2 put + 关联时 3 次 R2，成本与用户自带附件同档，故按附件量留余量）
  *  - D1 预算见预算守卫：接近单次 invocation 上限即停止转存，宁可留外链也不让发帖失败；
- *  - 任一图片失败保留原外链，绝不阻断发帖。
+ *  - 任一图片失败保留原样（data: 图由调用方随后剥离），绝不阻断发帖。
  */
 import type { D1b } from '../../core/db';
 import type { Env } from '../../types/env';
@@ -48,18 +52,22 @@ export interface RemoteLocalizeResult {
 }
 
 /**
- * 把正文里的外链图片下载转存到 R2，并把 src 重写为站内预览地址。
- * 失败静默降级（保留外链），不向外抛错——转存只是增强，不能影响发帖成功率。
+ * 把正文里的外链图片 / 内联 data: 图片转存到 R2，并把 src 重写为站内预览地址。
+ * 失败静默降级（外链保留、data: 图由调用方随后剥离），不向外抛错——转存只是增强，不能影响发帖成功率。
  */
 export async function localizeRemoteImages(
   deps: RemoteImageDeps,
   opts: { uid: number; message: string },
 ): Promise<RemoteLocalizeResult> {
-  const srcs = collectRemoteSrcs(opts.message);
+  const remoteSrcs = collectRemoteSrcs(opts.message);
+  const inlineSrcs = collectDataImageSrcs(opts.message);
+  const srcs = [...remoteSrcs, ...inlineSrcs];
   if (!srcs.length || opts.uid <= 0) return { message: opts.message, aids: [] };
   const bucket = (deps.env as { FILES?: unknown } | undefined)?.FILES as { put?: unknown; delete?: unknown } | undefined;
   if (!bucket || typeof bucket.put !== 'function') return { message: opts.message, aids: [] }; // 未绑定 R2：跳过
-  if (typeof fetch !== 'function') return { message: opts.message, aids: [] };
+  // 外链需要 fetch；纯 data: 图不需要（无网环境/函数被裁掉也不影响内联图落盘）
+  const canFetch = typeof fetch === 'function';
+  if (!canFetch && !inlineSrcs.length) return { message: opts.message, aids: [] };
 
   const local = new Map<string, string>();
   const aids: number[] = [];
@@ -75,7 +83,7 @@ export async function localizeRemoteImages(
       // 预算已接近单次 invocation 上限：停手（剩余图片保留外链，发帖不能因子请求超限失败）
       if (deps.db.stats.d1Queries >= D1_HEADROOM) return;
       try {
-        const got = await downloadImage(url);
+        const got = url.startsWith('data:') ? decodeDataImage(url) : canFetch ? await downloadImage(url) : null;
         if (!got) continue;
         if (total + got.bytes.length > MAX_REMOTE_TOTAL_BYTES) continue;
         total += got.bytes.length;
@@ -84,7 +92,7 @@ export async function localizeRemoteImages(
         aids.push(aid);
         local.set(url, `/api/attachments/${aid}/preview`);
       } catch {
-        /* 单张失败：保留原外链 */
+        /* 单张失败：保留原样 */
       }
     }
   };
@@ -110,6 +118,43 @@ export function collectRemoteSrcs(message: string): string[] {
     out.push(url);
   }
   return out;
+}
+
+/**
+ * 提取 `<img src="data:image/…;base64,…">` 的内联图（去重、限量）。
+ *
+ * 为什么要单独收：编辑器把图片插成 data: 时（HTML 粘贴、第三方客户端、MCP 写入），
+ * 写时定稿的 img 白名单只放行 `data:image/png;base64,[\w/+]+`——基带 `=` 补位不在字符集内，
+ * 于是 `src` 被置空：编辑时看得见、发帖后是 alt 裂图。服务端在这里把字节落成正式附件即可彻底避免。
+ */
+export function collectDataImageSrcs(message: string): string[] {
+  const out: string[] = [];
+  for (const tag of message.match(IMG_TAG_RE) ?? []) {
+    if (out.length >= MAX_REMOTE_IMAGES) break;
+    const m = SRC_ATTR_RE.exec(tag);
+    if (!m) continue;
+    const raw = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+    if (!/^data:image\//i.test(raw)) continue;
+    const url = raw.replace(/&amp;/g, '&');
+    if (out.includes(url)) continue;
+    out.push(url);
+  }
+  return out;
+}
+
+/**
+ * 清掉正文里**永远无法渲染**的图片：`blob:`（粘贴页的内存地址）与 `file:`（发帖人本机磁盘）。
+ * 这两类地址服务端拿不到字节、读者浏览器也打不开，留着只会得到一张「alt 裂图」的空 <img>
+ * （非管理员还会被 img 白名单置成 src=""）。必须在 postMessageFmt **之前**调用；
+ * 已转成 `/api/attachments/:aid/preview` 的图片与本函数无关。
+ */
+export function stripDeadImages(message: string): string {
+  return message.replace(IMG_TAG_RE, (tag) => {
+    const m = SRC_ATTR_RE.exec(tag);
+    if (!m) return tag;
+    const src = (m[1] ?? m[2] ?? m[3] ?? '').trim().replace(/&amp;/g, '&');
+    return /^(?:blob:|file:)/i.test(src) ? '' : tag;
+  });
 }
 
 /** 把命中的外链 src 换成站内地址（保留原有引号形式；同一 URL 多处出现一并替换） */
@@ -199,6 +244,29 @@ async function readLimited(res: Response, max: number): Promise<Uint8Array | nul
     off += c.length;
   }
   return out;
+}
+
+/**
+ * data: 内联图 → 字节（只认 base64 的位图，魔数复核与下载路径同一套嗅探）。
+ * 不支持百分号编码的 data URL（罕见且长度不可控），返回 null 交给调用方剥离。
+ */
+export function decodeDataImage(url: string): DownloadedImage | null {
+  const m = /^data:image\/[a-z0-9.+-]+;base64,([\w+/=]+)$/i.exec(url.replace(/\s/g, ''));
+  const b64 = m?.[1];
+  if (!b64) return null;
+  // base64 体积 ≈ 4/3 原始字节：先按字符串长度挡掉超大内联图，避免无谓解码占 CPU
+  if (b64.length > Math.ceil((MAX_REMOTE_IMAGE_BYTES * 4) / 3) + 4) return null;
+  let bytes: Uint8Array;
+  try {
+    const bin = atob(b64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  } catch {
+    return null;
+  }
+  const ext = sniffImage(bytes);
+  if (!ext) return null;
+  return { bytes, ext, name: `inline.${ext}` };
 }
 
 /** 魔数识别位图（不信任 content-type）：返回存储扩展名，非白名单位图返回 null */

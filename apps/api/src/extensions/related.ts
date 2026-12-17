@@ -20,6 +20,7 @@ import { loadSetting } from '../core/loaders';
 import { loadExtConfig } from '../core/ext-store';
 import type { D1b } from '../core/db';
 import type { Cache } from '../core/cache';
+import { anonNameOf, isAnonymous } from '../core/anon';
 import { L } from '../core/i18n';
 
 export const RELATED_EXT_ID = 'related';
@@ -355,6 +356,9 @@ interface RelatedRow {
   last_date: number;
   content_buy: number;
   tags: string;
+  /** 匿名发帖（0035）：公开输出不得带真实 username，也不参与「同作者」关联 */
+  anonymous?: number;
+  anon_name?: string;
 }
 
 export interface RelatedItem {
@@ -362,6 +366,8 @@ export interface RelatedItem {
   fid: number;
   subject: string;
   username: string;
+  /** 匿名主题（0035）：username 为匿名展示名，reasons 不会含 author */
+  anonymous?: boolean;
   posts: number;
   views: number;
   createDate: number;
@@ -431,7 +437,7 @@ export async function queryRelatedThreads(db: D1b, opts: RelatedQueryOpts): Prom
   const match = !cfg.fallback && matchParts.length ? ` AND (${matchParts.join(' OR ')})` : '';
   const order = cfg.orderby;
   const sql =
-    `SELECT tid,fid,uid,username,subject,posts,views,create_date,last_date,content_buy,tags,${score} AS score` +
+    `SELECT tid,fid,uid,username,subject,posts,views,create_date,last_date,content_buy,tags,anonymous,anon_name,${score} AS score` +
     ` FROM bbs_thread WHERE tid <> ? AND fid IN (${ph})${okCond}${daysCond}${paidCond}${match}` +
     ` ORDER BY score DESC, ${order} DESC, tid DESC LIMIT ?`;
   const bindParams = [
@@ -446,24 +452,31 @@ export async function queryRelatedThreads(db: D1b, opts: RelatedQueryOpts): Prom
   const r = await db.prepare<RelatedRow & { score: number }>(sql).bind(...bindParams).all();
 
   const rules = cfg.rules;
-  return r.results.map((row) => {
+  const out: RelatedItem[] = [];
+  for (const row of r.results) {
+    const anon = isAnonymous(row);
     const tags = String(row.tags ?? '');
     const reasons: RelatedRule[] = [];
     if (rules.includes('tags') && opts.tags.some((tag) => tags.split(',').includes(tag))) reasons.push('tags');
     if (rules.includes('forum') && Number(row.fid) === opts.fid) reasons.push('forum');
-    if (rules.includes('author') && Number(row.uid) === opts.uid) reasons.push('author');
-    return {
+    /* 匿名主题绝不参与「同作者」关联：既不把 author 写进 reasons，也不允许仅凭作者规则被选入
+       （否则在他人实名帖的相关列表里出现同作者的匿名帖，等于反查匿名作者）。 */
+    if (!anon && rules.includes('author') && Number(row.uid) === opts.uid) reasons.push('author');
+    if (anon && !cfg.fallback && cfg.rules.length > 0 && reasons.length === 0) continue;
+    out.push({
       tid: Number(row.tid),
       fid: Number(row.fid),
       subject: String(row.subject),
-      username: String(row.username),
+      username: anon ? anonNameOf(row) : String(row.username),
+      ...(anon ? { anonymous: true } : {}),
       posts: Number(row.posts),
       views: Number(row.views),
       createDate: Number(row.create_date),
       lastDate: Number(row.last_date),
       reasons,
-    };
-  });
+    });
+  }
+  return out;
 }
 
 export const relatedPlugin: ExtensionModule = {

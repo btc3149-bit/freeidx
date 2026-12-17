@@ -540,7 +540,14 @@
   "ban_until_label": "Date de levée : {date}",
   "ban_reason_label": "Motif : {reason}",
   "ban_permanent": "Permanent",
-  "compose_muted_hint": "Votre compte est réduit au silence ; la publication et les réponses sont temporairement désactivées."
+  "compose_muted_hint": "Votre compte est réduit au silence ; la publication et les réponses sont temporairement désactivées.",
+  "anonymous_post_label": "Publier anonymement",
+  "anonymous_name_label": "Nom anonyme",
+  "anonymous_name_placeholder": "Nom anonyme (par défaut : {name})",
+  "anonymous_badge": "Anonyme",
+  "anonymous_default_name": "Utilisateur anonyme",
+  "anonymous_card_hint": "Ce sujet a été publié anonymement. Les informations sur l’auteur sont masquées.",
+  "anonymous_hint": "Après publication, votre nom d’utilisateur, votre avatar et le lien vers votre profil sont masqués ; l’avatar est généré aléatoirement."
  },
  "admin": {
   "site_text_i18n_title": "{field} en plusieurs langues",
@@ -1096,7 +1103,7 @@
   "user_resetpw_on": "Mot de passe oublié",
   "user_stats_line": "Inscription {create_date} · Dernière connexion {login_date} · Sujets {threads} · Messages {posts} · Crédits {credits} · IP {create_ip}",
   "user_update_success": "Mis à jour avec succès",
-  "user_username_hint": "Jusqu'à 16 caractères, sans espaces",
+  "user_username_hint": "Caractères chinois ou lettres anglaises uniquement (au moins 2 caractères chinois ou 6 lettres anglaises), jusqu’à 16 caractères",
   "v_apply_time": "Date de la demande",
   "v_cert_info": "Informations de certification",
   "v_confirm_reject": "Commentaire de refus (peut être vide) :",
@@ -1281,6 +1288,7 @@
   "mcp_token_created": "Jeton créé — copiez-le maintenant",
   "mcp_scope_read_hint": "Lister et lire forums, sujets, réponses et recherche",
   "mcp_scope_write_hint": "Créer des sujets et réponses (la modération du forum s’applique)",
-  "mcp_scope_admin_hint": "Actions de modération (épingler, fermer, supprimer) et modification des textes du forum (description, annonce, SEO)"
+  "mcp_scope_admin_hint": "Actions de modération (épingler, fermer, supprimer) et modification des textes du forum (description, annonce, SEO)",
+  "allow_anonymous": "Publication anonyme"
  }
 }

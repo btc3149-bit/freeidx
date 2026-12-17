@@ -36,6 +36,8 @@ interface UploadItem {
   aid: number;
   name: string;
   isImage: boolean;
+  /** 站内预览地址（图片才有）：移除附件时据此把正文里对应的 <img> 一并摘掉 */
+  url?: string;
 }
 
 /** 表情总数（emoicon 1..126，共 126 张） */
@@ -63,12 +65,17 @@ interface ComposerProps {
 }
 
 /**
- * 剪贴板/拖拽里的图片文件（截图、本地文件）：命中即由前端先传到 R2 再插入正文。
- * 带 text/html 的「网页内容」不拦截——保留默认粘贴（外链图片由服务端写时转存，
- * 前端硬拦会连正文文字一起吞掉）。
+ * 剪贴板/拖拽里的图片**文件**（截图、本地文件、从网页或聊天软件复制的图片）：
+ * 命中即由前端先传到 R2，再把站内地址插进正文。
+ *
+ * 为什么不因「带 text/html」就整段让路（原实现如此）：Chrome 复制网页图片时同时给出 HTML 与文件，
+ * 一旦让路，ProseMirror 会把 HTML 里的原始 src 直接插进正文——那些 src 常见是 `blob:`（本页内存）、
+ * `data:`（内联字节）或 `file:`（本机磁盘），在编辑器里能显示，但**服务端拿不到字节、读者浏览器也打不开**：
+ * 写时定稿的 img_url 白名单会把它们置成空 src，发出去就是一张 alt 裂图。
+ * 没有图片文件的「网页内容」粘贴（纯文字/图文混排）仍走默认粘贴，正文文字不会被吞掉。
  */
 function imageFilesOf(dt: DataTransfer | null): File[] {
-  if (!dt || dt.types.includes('text/html')) return [];
+  if (!dt) return [];
   const out: File[] = [];
   const push = (f: File | null) => {
     if (!f || !/^image\//i.test(f.type)) return;
@@ -78,6 +85,82 @@ function imageFilesOf(dt: DataTransfer | null): File[] {
   for (const f of Array.from(dt.files ?? [])) push(f);
   if (!out.length) for (const it of Array.from(dt.items ?? [])) if (it.kind === 'file') push(it.getAsFile());
   return out;
+}
+
+/** 只在本页/本机有效的图片地址：blob:（内存 blob）、file:（本地磁盘）、data:（内联字节） */
+const LOCAL_ONLY_SRC = /^(?:blob:|file:|data:)/i;
+
+/** 正文里是否存在本地临时图片（快速判据，只用来省一次文档遍历；命中后再逐节点判定） */
+const HAS_LOCAL_SRC = /src\s*=\s*["']?(?:blob|file|data):/i;
+
+interface LocalImage {
+  /** 图片节点在正文里的位置（setNodeMarkup / delete 用） */
+  pos: number;
+  src: string;
+}
+
+/** 找正文里第一个本地临时图片节点（blob:/data:/file:） */
+function findLocalImage(editor: Editor): LocalImage | null {
+  let hit: LocalImage | null = null;
+  editor.state.doc.descendants((node, pos) => {
+    if (hit) return false;
+    if (node.type.name !== 'image') return;
+    const src = String(node.attrs.src ?? '');
+    if (!LOCAL_ONLY_SRC.test(src)) return;
+    hit = { pos, src };
+    return false;
+  });
+  return hit;
+}
+
+/**
+ * 本地临时图片 → File（供 /api/attachments 上传）。
+ * `file:` 浏览器禁止页面读取字节，一律返回 null（调用方走删除分支）。
+ */
+async function localImageFile(src: string): Promise<File | null> {
+  if (/^file:/i.test(src)) return null;
+  try {
+    const res = await fetch(src);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob.size || !/^image\//i.test(blob.type)) return null;
+    const ext = (blob.type.split('/')[1] ?? 'png').replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'png';
+    return new File([blob], `image.${ext}`, { type: blob.type });
+  } catch {
+    return null;
+  }
+}
+
+/** 摘掉正文里的某个图片节点（按位置） */
+function dropImageNode(editor: Editor, pos: number): void {
+  editor
+    .chain()
+    .command(({ tr, state }) => {
+      const node = state.doc.nodeAt(pos);
+      if (!node || node.type.name !== 'image') return false;
+      tr.delete(pos, pos + node.nodeSize);
+      return true;
+    })
+    .run();
+}
+
+/** 摘掉正文里所有 src 命中的图片节点（倒序删除，避免前面节点位移影响后面的位置） */
+function dropImagesBySrc(editor: Editor, src: string): void {
+  const hits: number[] = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'image' && String(node.attrs.src ?? '') === src) hits.push(pos);
+  });
+  if (!hits.length) return;
+  editor
+    .chain()
+    .command(({ tr, state }) => {
+      for (const pos of [...hits].reverse()) {
+        const node = state.doc.nodeAt(pos);
+        if (node && node.type.name === 'image' && String(node.attrs.src ?? '') === src) tr.delete(pos, pos + node.nodeSize);
+      }
+      return true;
+    })
+    .run();
 }
 
 function readDims(file: File): Promise<{ w: number; h: number }> {
@@ -137,6 +220,60 @@ export function Composer(props: ComposerProps) {
     onChangeRef.current?.({ html: editor ? editor.getHTML() : '', attachAids: list.map((a) => a.aid) });
   };
 
+  /** 防重入：本函数的替换/删除会触发 onUpdate，不能让它自己再调一遍 */
+  const fixingLocalRef = useRef(false);
+
+  /**
+   * 把正文里的**本地临时图片**（blob:/data:/file:）换成站内附件地址；读不到字节的直接摘掉。
+   *
+   * 为什么必须有这一步：这类地址只在粘贴发生的那一页有效（blob 是本页内存、file 是本机磁盘），
+   * 服务端拿不到字节、读者浏览器也打不开——写时定稿的 img_url 白名单会把 src 置空，
+   * 发出去就是「一张 alt=image.png 的裂图」，正是「编辑时看得见、发帖后不显示」。
+   * 触发场景：从网页/聊天软件复制图片（剪贴板同时给 HTML 与文件）、以及带 blob: 图的旧草稿。
+   */
+  const fixLocalImages = async (ed: Editor) => {
+    if (fixingLocalRef.current) return;
+    if (!HAS_LOCAL_SRC.test(ed.getHTML())) return;
+    fixingLocalRef.current = true;
+    // 转存期间禁掉提交：否则正文还带着 blob: 就能发出去（结果又是裂图）
+    setUploading(true);
+    try {
+      for (let guard = 0; guard < 20; guard++) {
+        const hit = findLocalImage(ed);
+        if (!hit) break;
+        const file = await localImageFile(hit.src);
+        if (!file) {
+          // blob 已失效 / file: 读不到字节：留着必定裂图，直接摘掉
+          dropImageNode(ed, hit.pos);
+          continue;
+        }
+        try {
+          const [{ w, h }, thumb] = await Promise.all([readDims(file), fileToWebpThumb(file)]);
+          const r = await uploadAttachment(file, { isImage: true, width: w, height: h, thumb });
+          ed.chain()
+            .command(({ tr, state }) => {
+              const node = state.doc.nodeAt(hit.pos);
+              if (!node || node.type.name !== 'image' || String(node.attrs.src ?? '') !== hit.src) return false;
+              tr.setNodeMarkup(hit.pos, undefined, { ...node.attrs, src: r.url, alt: r.orgfilename });
+              return true;
+            })
+            .run();
+          const next = [...attachRef.current, { aid: r.aid, name: r.orgfilename, isImage: true, url: r.url }];
+          attachRef.current = next;
+          setAttach(next);
+          setError('');
+        } catch (e) {
+          // 上传失败：图片仍是本地地址，继续留着只会裂图
+          setError(apiErrorMessage(e, t('image_upload_failed')));
+          dropImageNode(ed, hit.pos);
+        }
+      }
+    } finally {
+      fixingLocalRef.current = false;
+      setUploading(false);
+    }
+  };
+
   /**
    * TipTap 的 `content` 只在挂载时读取一次：同一实例被复用到另一篇帖子（编辑态跨 tid 切换、
    * 服务端刷新了 op.message）时，编辑器会继续显示旧内容，提交时把旧正文写到新 pid 上。
@@ -174,13 +311,20 @@ export function Composer(props: ComposerProps) {
     onUpdate: ({ editor: e }) => {
       appliedHtmlRef.current = e.getHTML();
       emit(e, attachRef.current);
+      // 兜住所有落进正文的本地临时图片（HTML 粘贴 / 拖拽 / 旧草稿恢复），见 fixLocalImages 注释
+      void fixLocalImages(e);
     },
   });
 
   useEffect(() => {
-    if (!editor || initialHtml === appliedHtmlRef.current) return;
-    appliedHtmlRef.current = initialHtml;
-    editor.commands.setContent(initialHtml, { emitUpdate: false });
+    if (!editor) return;
+    if (initialHtml !== appliedHtmlRef.current) {
+      appliedHtmlRef.current = initialHtml;
+      editor.commands.setContent(initialHtml, { emitUpdate: false });
+    }
+    // 恢复的草稿/服务端正文里可能残留 blob:/data: 图片：挂载即洗一遍（emitUpdate:false 不触发 onUpdate）
+    void fixLocalImages(editor);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在 editor/initialHtml 变化时跑，fixLocalImages 每次渲染都是新函数
   }, [editor, initialHtml]);
 
   const insertLink = () => {
@@ -221,7 +365,7 @@ export function Composer(props: ComposerProps) {
       const [{ w, h }, thumb] = await Promise.all([readDims(file), fileToWebpThumb(file)]);
       const r = await uploadAttachment(file, { isImage: true, width: w, height: h, thumb });
       editor.chain().focus().setImage({ src: r.url, alt: r.orgfilename }).run();
-      const next = [...attachRef.current, { aid: r.aid, name: r.orgfilename, isImage: true }];
+      const next = [...attachRef.current, { aid: r.aid, name: r.orgfilename, isImage: true, url: r.url }];
       attachRef.current = next;
       setAttach(next);
       emit(editor, next);
@@ -261,9 +405,13 @@ export function Composer(props: ComposerProps) {
   const removeAttach = (aid: number) => {
     // 尽力而为地立即回收暂存附件（R2 对象 + 行；仅 status=0 可删）；失败静默——attachGc 24h 兜底，不阻断前端移除
     void deleteAttachment(aid).catch(() => undefined);
+    const gone = attachRef.current.find((a) => a.aid === aid);
     const next = attachRef.current.filter((a) => a.aid !== aid);
     attachRef.current = next;
     setAttach(next);
+    /* 图片附件被移除后，正文里指向它的 <img> 也必须一起摘掉：
+       否则提交出去的正文会带着一个已删除的 aid —— 编辑时看得见，发帖后必然裂图。 */
+    if (gone?.url && editor) dropImagesBySrc(editor, gone.url);
     emit(editor, next);
   };
 

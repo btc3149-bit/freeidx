@@ -107,6 +107,8 @@ export interface ThreadListItem {
   uv?: string;
   /** 作者预设头像路径（如 /avatars/7.png；avatar=0 且 avatar_auto 非 '0' 时下发） */
   avatar_auto?: string;
+  /** 匿名发帖（idx_anon_post）：true 时 uid=0 / username=匿名展示名 / avatar_auto=随机预设头像，不链接用户主页 */
+  anonymous?: boolean;
   /** 标签（简蓝主题 idx_tag 轻量实现）：逗号分隔的标签名（≤4），空/缺省 = 无标签 */
   tags?: string;
   /** 列表图片组（thread_summary_pic）：首帖图片地址，逗号分隔（≤9），空/缺省 = 无图 */
@@ -137,6 +139,8 @@ export interface PostReplyItem {
   avatar: number;
   /** 预设头像路径（avatar=0 且 avatar_auto 非 '0' 时下发） */
   avatar_auto?: string;
+  /** 匿名楼层（0035）：uid=0 + 匿名展示名 + 随机预设头像，不链接用户主页 */
+  anonymous?: boolean;
   createDate: number;
   messageFmt: string;
 }
@@ -181,6 +185,8 @@ export interface PostItem {
   v?: string;
   /** 作者预设头像路径（avatar=0 且 avatar_auto 非 '0' 时下发） */
   avatar_auto?: string;
+  /** 匿名楼层（0035）：uid=0 + 匿名展示名 + 随机预设头像，不链接用户主页/不显示 V 标 */
+  anonymous?: boolean;
   isfirst: number;
   doctype: number & (typeof DocType)[keyof typeof DocType];
   quotepid: number;
@@ -201,6 +207,29 @@ export interface PostItem {
   likes: number;
   /** 当前访问者是否已赞该楼层 */
   liked: boolean;
+}
+
+/**
+ * 匿名主题作者卡（0035，同用户名归并口径）：
+ * 匿名帖对外按匿名展示名（thread.username = anon_name）呈现为一个「匿名用户」，作者卡与正常用户同构；
+ * 统计（主题数/帖子数）按展示名聚合 —— 同名的匿名帖一并累加（同用户名帖子数量随之增加），
+ * 若站内存在同用户名的注册用户，其 uid/用户组/在线状态/认证头衔与其实名内容统计也一并并入
+ * （真实作者 uid 仍不对外，仅用于权限判定）。
+ */
+export interface AnonAuthor {
+  /** 同用户名注册用户 uid；站内无同名用户时为 0（前端据此决定是否可跳转主页/发私信） */
+  uid: number;
+  gid: number;
+  groupName: string;
+  /** 匿名展示名（与 thread.username 一致） */
+  username: string;
+  /** 主题数：匿名主题数 + 同名用户的实名主题数（ok=1） */
+  threads: number;
+  /** 帖子数：匿名回帖数 + 同名用户的实名回帖数（ok=1，不含首帖） */
+  posts: number;
+  online: boolean;
+  /** 同名注册用户的认证头衔（'0'=未认证；不下发即无 V 标） */
+  v?: string;
 }
 
 /** GET /api/threads/:tid/hot-posts 响应：帖子内「热门回复」卡 */
@@ -247,6 +276,8 @@ export interface ThreadDetail {
   prev?: { tid: number; subject: string } | null;
   /** 同版块下一篇（tid 更大者；无则 null 或不下发） */
   next?: { tid: number; subject: string } | null;
+  /** 匿名主题（0035）：作者卡资料（按匿名展示名聚合，仅 anonymous 主题下发；非匿名主题无此字段） */
+  anonAuthor?: AnonAuthor;
 }
 
 /** 收藏者：GET /api/threads/:tid/favoriters */
@@ -285,6 +316,8 @@ export interface BootstrapPayload {
         v?: string;
         /** 预设头像路径（avatar=0 且 avatar_auto 非 '0' 时下发） */
         avatar_auto?: string;
+        /** 匿名发帖可用（idx_anon_post 插件已启用且所在用户组 allowanonymous=1） */
+        allowAnonymous?: boolean;
         /** 主页背景预设编号（'0'=默认 bg-0.png） */
         bgimg?: string;
       })
@@ -401,6 +434,8 @@ export interface GroupRow {
   creditsto: number;
   /** 收费帖权限（tt_credits allowsell）：1=该组可在发帖时设置付费内容 */
   allowsell: number;
+  /** 匿名发帖权限（0035 allowanonymous）：1=该组成员可在插件启用时匿名发帖 */
+  allowanonymous: number;
 }
 
 export interface RegisterReq {
@@ -433,6 +468,10 @@ export interface CreateThreadReq {
   tags?: string[];
   /** 内容语言（zh/en/ja/ko/ru/th/de/fr/es/other）：显式选择优先，缺省由服务端按标题+正文自动检测 */
   lang?: string;
+  /** 匿名发帖（idx_anon_post）：插件启用且所在用户组 allowanonymous=1 时有效，否则返回权限错误 */
+  anonymous?: boolean;
+  /** 匿名展示名（≤20 字；留空使用插件默认匿名名）；仅在 anonymous=true 时生效 */
+  anonName?: string;
 }
 
 export interface CreatePostReq {

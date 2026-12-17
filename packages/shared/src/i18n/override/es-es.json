@@ -540,7 +540,14 @@
   "ban_until_label": "Hora de desbloqueo: {date}",
   "ban_reason_label": "Motivo: {reason}",
   "ban_permanent": "Permanente",
-  "compose_muted_hint": "Tu cuenta está silenciada; publicar y responder están deshabilitados temporalmente."
+  "compose_muted_hint": "Tu cuenta está silenciada; publicar y responder están deshabilitados temporalmente.",
+  "anonymous_post_label": "Publicar como anónimo",
+  "anonymous_name_label": "Nombre anónimo",
+  "anonymous_name_placeholder": "Nombre anónimo (por defecto: {name})",
+  "anonymous_badge": "Anónimo",
+  "anonymous_default_name": "Usuario anónimo",
+  "anonymous_card_hint": "Este tema se publicó de forma anónima. Los datos del autor están ocultos.",
+  "anonymous_hint": "Tras publicar, tu nombre de usuario, avatar y enlace al perfil quedarán ocultos; el avatar se genera al azar."
  },
  "admin": {
   "site_text_i18n_title": "{field} en varios idiomas",
@@ -1096,7 +1103,7 @@
   "user_resetpw_on": "Recuperar clave",
   "user_stats_line": "Registro {create_date} · Último login {login_date} · Temas {threads} · Posts {posts} · Créditos {credits} · IP {create_ip}",
   "user_update_success": "Actualizado correctamente",
-  "user_username_hint": "Hasta 16 caracteres, sin espacios",
+  "user_username_hint": "Solo caracteres chinos o letras inglesas (mínimo 2 caracteres chinos o 6 letras inglesas), hasta 16 caracteres",
   "v_apply_time": "Fecha de la solicitud",
   "v_cert_info": "Información de certificación",
   "v_confirm_reject": "Comentario de rechazo (opcional):",
@@ -1281,6 +1288,7 @@
   "mcp_token_created": "Token creado; cópielo ahora",
   "mcp_scope_read_hint": "Listar y leer foros, temas, respuestas y búsqueda",
   "mcp_scope_write_hint": "Crear temas y respuestas (la moderación del foro sigue aplicando)",
-  "mcp_scope_admin_hint": "Acciones de moderación como fijar, cerrar y eliminar, y edición de textos del foro (descripción, anuncio, SEO)"
+  "mcp_scope_admin_hint": "Acciones de moderación como fijar, cerrar y eliminar, y edición de textos del foro (descripción, anuncio, SEO)",
+  "allow_anonymous": "Publicación anónima"
  }
 }

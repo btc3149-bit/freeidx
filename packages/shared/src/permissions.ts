@@ -1,6 +1,7 @@
 /**
  * 权限位枚举（§6.3 单一事实源）
- * group 表 12 个 allow* 位；forum_access 表仅 5 个普通操作位。
+ * group 表 13 个 allow* 位（含 0035 匿名发帖 allowanonymous，组级功能位，不参与版块矩阵）；
+ * forum_access 表仅 5 个普通操作位。
  * 注意（§D.8#5 校准）：close/digest 版务操作复用 allowtop；7 项版务位仅 gid 1–5 持久化，
  * 自定义组提交时服务端静默丢弃。
  */
@@ -27,7 +28,7 @@ export const MOD_PERMS = [
 ] as const;
 export type ModPerm = (typeof MOD_PERMS)[number];
 
-/** group 表全部 12 个 allow* 列 */
+/** group 表全部 13 个 allow* 列（含组级功能位 allowanonymous：匿名发帖，仅发帖页开关，不参与版块访问矩阵） */
 export const GROUP_PERMS = [
   'allowread',
   'allowthread',
@@ -41,5 +42,6 @@ export const GROUP_PERMS = [
   'allowbanuser',
   'allowdeleteuser',
   'allowviewip',
+  'allowanonymous',
 ] as const;
 export type GroupPerm = (typeof GROUP_PERMS)[number];

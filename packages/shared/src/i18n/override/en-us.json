@@ -540,7 +540,14 @@
   "ban_until_label": "Unban time: {date}",
   "ban_reason_label": "Reason: {reason}",
   "ban_permanent": "Permanent",
-  "compose_muted_hint": "Your account is muted; posting and replying are temporarily disabled."
+  "compose_muted_hint": "Your account is muted; posting and replying are temporarily disabled.",
+  "anonymous_post_label": "Post anonymously",
+  "anonymous_name_label": "Anonymous name",
+  "anonymous_name_placeholder": "Anonymous name (default: {name})",
+  "anonymous_badge": "Anonymous",
+  "anonymous_default_name": "Anonymous user",
+  "anonymous_card_hint": "This thread was posted anonymously. Author details are hidden.",
+  "anonymous_hint": "Your username, avatar and profile link will be hidden after posting; the avatar is generated randomly."
  },
  "admin": {
   "site_text_i18n_title": "{field} translations",
@@ -1096,7 +1103,7 @@
   "user_resetpw_on": "Password reset",
   "user_stats_line": "Registered {create_date} · Last login {login_date} · Threads {threads} · Posts {posts} · Credits {credits} · IP {create_ip}",
   "user_update_success": "Updated successfully",
-  "user_username_hint": "Up to 16 characters, no spaces",
+  "user_username_hint": "Chinese or English only (at least 2 Chinese characters or 6 English letters), up to 16 characters",
   "v_apply_time": "Applied at",
   "v_cert_info": "Certification info",
   "v_confirm_reject": "Rejection remark (can be empty):",
@@ -1281,6 +1288,7 @@
   "mcp_token_created": "Token created — copy it now",
   "mcp_scope_read_hint": "List and read forums, threads, replies and search",
   "mcp_scope_write_hint": "Create threads and replies (forum moderation still applies)",
-  "mcp_scope_admin_hint": "Moderation actions such as pin, close and delete, plus forum text (brief, announcement, SEO) editing"
+  "mcp_scope_admin_hint": "Moderation actions such as pin, close and delete, plus forum text (brief, announcement, SEO) editing",
+  "allow_anonymous": "Anonymous posting"
  }
 }

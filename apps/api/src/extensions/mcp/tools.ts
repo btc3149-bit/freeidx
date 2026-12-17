@@ -29,6 +29,7 @@ import {
 import type { ForumRow } from '../../core/loaders';
 import { loadForumlist, loadGrouplist, loadSetting } from '../../core/loaders';
 import { canSeeUnapproved, hasSeeCheck } from '../../core/check';
+import { anonNameOf, isAnonymous } from '../../core/anon';
 import { cursorCond } from '../../core/db/paginate';
 import { POST_PAGE_COLS, THREAD_DETAIL_COLS, THREAD_LIST_COLS, USER_PUBLIC_COLS } from '../../core/db/columns';
 import { loadRuntime, redactPaidBlocks } from '../../modules/shared';
@@ -100,6 +101,10 @@ interface ThreadRow {
   content_buy_type: number;
   tags?: string;
   summary?: string;
+  /** 匿名发帖（0035）：输出前经 core/anon 脱敏，不得回显真实 author/authorUid */
+  anonymous?: number;
+  anon_name?: string;
+  anon_avatar?: string;
 }
 
 interface PostRow {
@@ -113,6 +118,9 @@ interface PostRow {
   message: string;
   message_fmt: string;
   ok: number;
+  anonymous?: number;
+  anon_name?: string;
+  anon_avatar?: string;
 }
 
 async function loadAccess(
@@ -133,12 +141,16 @@ function readableFids(ctx: AccessCtx, forumlist: Record<number, ForumRow>): numb
 }
 
 function threadBrief(t: ThreadRow): Record<string, unknown> {
+  const anon = isAnonymous(t);
+  const hideLast = anon && Number(t.lastuid) === Number(t.uid);
   return {
     tid: Number(t.tid),
     fid: Number(t.fid),
     subject: String(t.subject ?? ''),
-    author: String(t.username ?? ''),
-    authorUid: Number(t.uid),
+    // 匿名主题（0035）：只暴露匿名展示名，不暴露真实作者与 uid
+    author: anon ? anonNameOf(t) : String(t.username ?? ''),
+    authorUid: anon ? 0 : Number(t.uid),
+    ...(anon ? { anonymous: true } : {}),
     replies: Math.max(0, Number(t.posts) - 1),
     views: Number(t.views ?? 0),
     pinned: Number(t.top) > 0,
@@ -146,7 +158,7 @@ function threadBrief(t: ThreadRow): Record<string, unknown> {
     closed: Number(t.closed) > 0,
     createdAt: unix(Number(t.create_date)),
     lastReplyAt: unix(Number(t.last_date)),
-    lastReplyBy: String(t.lastusername ?? ''),
+    lastReplyBy: hideLast ? '' : String(t.lastusername ?? ''),
     ...(t.tags ? { tags: String(t.tags) } : {}),
     ...(t.summary ? { summary: clip(String(t.summary), 200) } : {}),
     ...(Number(t.content_buy) > 0 ? { paid: true } : {}),
@@ -288,13 +300,17 @@ async function threadGet(args: Record<string, unknown>, ctx: McpCallCtx): Promis
   const replies = repliesR.results
     .filter((p) => Number(p.isfirst) !== 1)
     .filter((p) => canSeeUnapproved(Number(p.ok), { seeCheck, isAuthor: ctx.principal.uid === Number(p.uid) }))
-    .map((p) => ({
-      pid: Number(p.pid),
-      authorUid: Number(p.uid),
-      createdAt: unix(Number(p.create_date)),
-      content: clip(plain(p.message_fmt ?? ''), 2000),
-      ...(Number(p.quotepid) > 0 ? { quotePid: Number(p.quotepid) } : {}),
-    }));
+    .map((p) => {
+      const anon = isAnonymous(p);
+      return {
+        pid: Number(p.pid),
+        authorUid: anon ? 0 : Number(p.uid),
+        ...(anon ? { anonymous: true, author: anonNameOf(p) } : {}),
+        createdAt: unix(Number(p.create_date)),
+        content: clip(plain(p.message_fmt ?? ''), 2000),
+        ...(Number(p.quotepid) > 0 ? { quotePid: Number(p.quotepid) } : {}),
+      };
+    });
 
   const attachR = await db
     .prepare<{ aid: number; pid: number; orgfilename: string; filesize: number; isimage: number; credits: number }>(
@@ -349,13 +365,17 @@ async function threadReplies(args: Record<string, unknown>, ctx: McpCallCtx): Pr
     .all();
   const list = r.results
     .filter((p) => canSeeUnapproved(Number(p.ok), { seeCheck, isAuthor: ctx.principal.uid === Number(p.uid) }))
-    .map((p) => ({
-      pid: Number(p.pid),
-      authorUid: Number(p.uid),
-      createdAt: unix(Number(p.create_date)),
-      content: clip(plain(p.message_fmt ?? ''), 1500),
-      ...(Number(p.quotepid) > 0 ? { quotePid: Number(p.quotepid) } : {}),
-    }));
+    .map((p) => {
+      const anon = isAnonymous(p);
+      return {
+        pid: Number(p.pid),
+        authorUid: anon ? 0 : Number(p.uid),
+        ...(anon ? { anonymous: true, author: anonNameOf(p) } : {}),
+        createdAt: unix(Number(p.create_date)),
+        content: clip(plain(p.message_fmt ?? ''), 1500),
+        ...(Number(p.quotepid) > 0 ? { quotePid: Number(p.quotepid) } : {}),
+      };
+    });
   const last = r.results.at(-1);
   return {
     text: JSON.stringify({ replies: list, nextCursor: r.results.length === size && last ? Number(last.pid) : null }, null, 2),

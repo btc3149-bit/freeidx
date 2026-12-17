@@ -11,7 +11,7 @@
 --   pnpm --filter @freeidx/api db:apply && pnpm --filter @freeidx/api db:schema:dump
 -- 并把 migrations/ 与 schema.sql 一起提交。
 --
--- 对象统计：36 表 / 79 索引
+-- 对象统计：36 表 / 81 索引
 
 -- ===== 表（36）=====
 CREATE TABLE bbs_ad_slot (
@@ -172,7 +172,8 @@ CREATE TABLE bbs_group (
   post_check INTEGER NOT NULL DEFAULT 0,
   edit_check INTEGER NOT NULL DEFAULT 0,
   see_check INTEGER NOT NULL DEFAULT 0,
-  allowsell INTEGER NOT NULL DEFAULT 0
+  allowsell INTEGER NOT NULL DEFAULT 0,
+  allowanonymous INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE bbs_kv (
@@ -299,7 +300,10 @@ CREATE TABLE bbs_post (
   quotepid INTEGER NOT NULL DEFAULT 0,
   message TEXT NOT NULL DEFAULT '',
   message_fmt TEXT NOT NULL DEFAULT '',
-  ok INTEGER NOT NULL DEFAULT 1
+  ok INTEGER NOT NULL DEFAULT 1,
+  anonymous INTEGER NOT NULL DEFAULT 0,
+  anon_name TEXT NOT NULL DEFAULT '',
+  anon_avatar TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE bbs_post_like (
@@ -372,7 +376,10 @@ CREATE TABLE bbs_thread (
   tags TEXT NOT NULL DEFAULT '',
   image_urls TEXT NOT NULL DEFAULT '',
   summary TEXT NOT NULL DEFAULT '',
-  lang TEXT NOT NULL DEFAULT ''
+  lang TEXT NOT NULL DEFAULT '',
+  anonymous INTEGER NOT NULL DEFAULT 0,
+  anon_name TEXT NOT NULL DEFAULT '',
+  anon_avatar TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE bbs_thread_top (
@@ -467,7 +474,7 @@ CREATE TABLE bbs_vip_plan (
   gid INTEGER NOT NULL DEFAULT 0
 );
 
--- ===== 索引（79）=====
+-- ===== 索引（81）=====
 CREATE INDEX bbs_ad_slot_position ON bbs_ad_slot (position, enabled, sort);
 
 CREATE INDEX bbs_announcement_isshow ON bbs_announcement (isshow, aid);
@@ -548,6 +555,8 @@ CREATE UNIQUE INDEX bbs_point_log_biz ON bbs_point_log (uid, biz_key) WHERE biz_
 
 CREATE INDEX bbs_point_log_uid ON bbs_point_log (uid, id);
 
+CREATE INDEX bbs_post_anon_name ON bbs_post (anonymous, anon_name, isfirst, ok);
+
 CREATE INDEX bbs_post_like_pid ON bbs_post_like (pid);
 
 CREATE INDEX bbs_post_like_tid ON bbs_post_like (tid);
@@ -569,6 +578,8 @@ CREATE INDEX bbs_session_fid ON bbs_session (fid);
 CREATE INDEX bbs_session_last_date ON bbs_session (last_date);
 
 CREATE INDEX bbs_session_uid_last_date ON bbs_session (uid, last_date);
+
+CREATE INDEX bbs_thread_anon_name ON bbs_thread (anonymous, anon_name, ok);
 
 CREATE INDEX bbs_thread_fid_digest ON bbs_thread (fid, digest, tid);
 

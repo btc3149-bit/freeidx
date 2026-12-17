@@ -36,6 +36,7 @@ import { loadForumlist, loadGrouplist, loadSetting, loadViewer, makeAccessCtx } 
 import { canSeeUnapproved, hasSeeCheck } from '../../core/check';
 import { loadExtConfig } from '../../core/ext-store';
 import { isEnabled, loadExtensionsState } from '../../core/extensions/registry';
+import { anonNameOf, isAnonymous, loadAnonAuthor, publicAuthor } from '../../core/anon';
 import { IDX_EXT_ID, IDX_MANIFEST } from '../../extensions/legacy-extensions';
 import { core, highlight, intParam, orderCol, totalPageOf, avatarAutoOf, redactPaidBlocks, type ReadEnv } from '../shared';
 
@@ -71,6 +72,10 @@ interface ThreadRow {
   summary?: string;
   /** 内容语言（zh/en/ja/ko/ru/th/de/fr/es/other；空串 = 未指定，不参与语言过滤） */
   lang?: string;
+  /** 匿名发帖（0035）：1=匿名，公开 DTO 经 core/anon.publicAuthor 脱敏 */
+  anonymous?: number;
+  anon_name?: string;
+  anon_avatar?: string;
 }
 
 interface ThreadDetailRow extends ThreadRow {
@@ -94,6 +99,10 @@ interface PostRow {
   message_fmt: string;
   /** 审核位（tt_check）：非 1 仅作者与 see_check 组可见 */
   ok: number;
+  /** 匿名发帖（0035）：首帖可匿名（公开 DTO 脱敏） */
+  anonymous?: number;
+  anon_name?: string;
+  anon_avatar?: string;
 }
 
 interface AttachRow {
@@ -135,9 +144,9 @@ async function fetchUserExtrasMap(db: D1b, uids: number[]): Promise<Map<number, 
   );
 }
 
-/** 仅激活者随行下发字段（uv 认证头衔 / avatar_auto 预设头像），未激活不占带宽 */
+/** 仅激活者随行下发字段（uv 认证头衔 / avatar_auto 预设头像），未激活不占带宽；匿名主题不得补回真实身份字段 */
 function attachAuthorExtras<T extends ThreadListItem>(item: T, extra?: AuthorExtras): T {
-  if (!extra) return item;
+  if (!extra || item.anonymous) return item;
   return {
     ...item,
     ...(extra.uv !== '0' ? { uv: extra.uv } : {}),
@@ -146,23 +155,29 @@ function attachAuthorExtras<T extends ThreadListItem>(item: T, extra?: AuthorExt
 }
 
 function toThreadItem(r: ThreadRow): ThreadListItem {
+  const anon = isAnonymous(r);
+  const shown = publicAuthor(r, { uid: Number(r.uid), username: String(r.username ?? ''), avatar: Number(r.avatar ?? 0) });
+  /* 匿名主题的"最后回复"若是楼主本人（lastuid === 真实 uid），一并隐藏，避免列表尾列泄露作者 */
+  const hideLast = anon && Number(r.lastuid) === Number(r.uid);
   return {
     tid: r.tid,
     fid: r.fid,
     top: r.top as ThreadListItem['top'],
     digest: r.digest as ThreadListItem['digest'],
     closed: r.closed as ThreadListItem['closed'],
-    uid: r.uid,
-    username: r.username,
-    avatar: r.avatar,
+    uid: shown.uid,
+    username: shown.username,
+    avatar: shown.avatar,
+    ...(shown.anonymous ? { anonymous: true } : {}),
+    ...(shown.avatar_auto ? { avatar_auto: shown.avatar_auto } : {}),
     subject: r.subject,
     posts: r.posts,
     views: r.views,
     images: r.images,
     files: r.files,
     lastpid: r.lastpid,
-    lastuid: r.lastuid,
-    lastusername: r.lastusername,
+    lastuid: hideLast ? 0 : r.lastuid,
+    lastusername: hideLast ? '' : r.lastusername,
     createDate: r.create_date,
     lastDate: r.last_date,
     ok: Number(r.ok),
@@ -685,7 +700,7 @@ export function threadRoutes(): Hono<ReadEnv> {
         // 防止通过 quotepid 引用把待审/付费内容写进摘要下发给无权用户。
         db
           .prepare(
-            `SELECT pid,uid,message_fmt FROM ${P} WHERE ok = 1 AND pid IN (${quotePids.map(() => '?').join(',')})`,
+            `SELECT pid,uid,message_fmt,anonymous,anon_name,anon_avatar FROM ${P} WHERE ok = 1 AND pid IN (${quotePids.map(() => '?').join(',')})`,
           )
           .bind(...quotePids),
       );
@@ -733,7 +748,14 @@ export function threadRoutes(): Hono<ReadEnv> {
       attachesByPid.set(a.pid, list);
     }
 
-    const quotedRows = takeC('quoted') as unknown as Array<{ pid: number; uid: number; message_fmt: string }>;
+    const quotedRows = takeC('quoted') as unknown as Array<{
+      pid: number;
+      uid: number;
+      message_fmt: string;
+      anonymous?: number;
+      anon_name?: string;
+      anon_avatar?: string;
+    }>;
     const neighborRows = takeC('neighbors') as unknown as Array<{ tid: number; subject: string }>;
 
     const hasPayBlocks = /\[ttPay\][\s\S]*?\[\/ttPay\]/i.test(
@@ -800,16 +822,29 @@ export function threadRoutes(): Hono<ReadEnv> {
       const author = usersMap.get(p.uid);
       const quote = quotedRows.find((q) => q.pid === p.quotepid);
       const canUpd = canUpdatePost(ctx, thread.fid, p.uid);
+      /* 匿名楼层（0035）：公开 DTO 统一走 publicAuthor 脱敏——uid→0、匿名展示名、随机预设头像；
+         真实 uid 只用于上面的权限判定（canUpd / allowdelete / canSeeUnapproved），不进入响应。 */
+      const anon = isAnonymous(p);
+      const shown = publicAuthor(p, {
+        uid: Number(p.uid),
+        username: p.isfirst ? thread.username : (author?.username ?? ''),
+        avatar: p.isfirst ? thread.avatar : (author?.avatar ?? 0),
+      });
       return {
         pid: p.pid,
         tid: p.tid,
-        uid: p.uid,
-        username: p.isfirst ? thread.username : (author?.username ?? ''),
-        avatar: p.isfirst ? thread.avatar : (author?.avatar ?? 0),
-        /** 作者 V 头衔（'0'=未认证；仅认证作者下发） */
-        ...((author?.uv ?? '0') !== '0' ? { v: author!.uv } : {}),
-        /** 作者预设头像路径（仅生效者下发） */
-        ...(author?.avatarAuto ? { avatar_auto: author.avatarAuto } : {}),
+        uid: shown.uid,
+        username: shown.username,
+        avatar: shown.avatar,
+        ...(shown.anonymous ? { anonymous: true } : {}),
+        /** 作者 V 头衔（'0'=未认证；仅认证作者下发；匿名楼层不显示） */
+        ...(!anon && (author?.uv ?? '0') !== '0' ? { v: author!.uv } : {}),
+        /** 作者预设头像路径（匿名楼层=随机预设头像；普通楼层=本人预设头像） */
+        ...(shown.avatar_auto
+          ? { avatar_auto: shown.avatar_auto }
+          : !anon && author?.avatarAuto
+            ? { avatar_auto: author.avatarAuto }
+            : {}),
         isfirst: p.isfirst,
         doctype: p.doctype,
         quotepid: p.quotepid,
@@ -833,7 +868,8 @@ export function threadRoutes(): Hono<ReadEnv> {
           ? {
               quoted: {
                 pid: quote.pid,
-                username: usersMap.get(quote.uid)?.username ?? '',
+                // 被引用楼层若为匿名，同样只展示匿名名（不得回落到真实用户名）
+                username: isAnonymous(quote) ? anonNameOf(quote) : (usersMap.get(quote.uid)?.username ?? ''),
                 messageSnippet: redactPaidBlocks(String(quote.message_fmt ?? '')).replace(/<[^>]*>/g, '').slice(0, 80),
               },
             }
@@ -874,6 +910,11 @@ export function threadRoutes(): Hono<ReadEnv> {
       if (!deferred) void p;
     }
 
+    /* 匿名主题（0035）：作者卡资料按匿名展示名聚合（同用户名的注册用户一并归并统计），
+       与正常用户卡同构；只有 anonymous 主题才多付这 3 条只读查询，非匿名主题零开销。
+       真实作者 uid 不参与：匿名脱敏口径不变（uid=0），这只是「展示名」维度的公开资料。 */
+    const anonAuthor = isAnonymous(thread) ? await loadAnonAuthor(db, grouplist, anonNameOf(thread)) : undefined;
+
     const detail: ThreadDetail = {
       // 主题作者 V 头衔 + 预设头像随行下发（同 usersMap 一次 IN 查询的结果）
       thread: attachAuthorExtras(toThreadItem(thread), usersMap.get(Number(thread.uid))),
@@ -897,6 +938,8 @@ export function threadRoutes(): Hono<ReadEnv> {
       /** 上一篇/下一篇（同版块 tid 邻接；无则 null） */
       prev: prevRow ? { tid: prevRow.tid, subject: prevRow.subject } : null,
       next: nextRow ? { tid: nextRow.tid, subject: nextRow.subject } : null,
+      /* 匿名主题（0035）作者卡资料（同用户名归并）；非匿名主题零残留不下发 */
+      ...(anonAuthor ? { anonAuthor } : {}),
     };
     return ok(c, 'ok', { data: detail });
   });
@@ -918,11 +961,11 @@ export function threadRoutes(): Hono<ReadEnv> {
     ]);
     const ctx = makeAccessCtx(viewer, forumlist, grouplist);
     const head = await db
-      .prepare<{ pid: number; uid: number; create_date: number; message_fmt: string; fid: number; pok: number; tok: number; tuid: number }>(
-        `SELECT p.pid,p.uid,p.create_date,p.message_fmt,p.ok AS pok,t.fid AS fid,t.ok AS tok,t.uid AS tuid FROM ${P} p INNER JOIN ${T} t ON t.tid = p.tid WHERE p.pid = ?`,
+      .prepare<{ pid: number; uid: number; create_date: number; message_fmt: string; fid: number; pok: number; tok: number; tuid: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>(
+        `SELECT p.pid,p.uid,p.create_date,p.message_fmt,p.anonymous,p.anon_name,p.anon_avatar,p.ok AS pok,t.fid AS fid,t.ok AS tok,t.uid AS tuid FROM ${P} p INNER JOIN ${T} t ON t.tid = p.tid WHERE p.pid = ?`,
       )
       .bind(pid)
-      .first<{ pid: number; uid: number; create_date: number; message_fmt: string; fid: number; pok: number; tok: number; tuid: number }>();
+      .first<{ pid: number; uid: number; create_date: number; message_fmt: string; fid: number; pok: number; tok: number; tuid: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>();
     if (!head) throw new AppError(Code.NOT_FOUND, t('common.postNotFound'));
     if (!forumAccessUser(ctx, Number(head.fid), 'allowread')) throw new AppError(Code.NO_PERMISSION, t('common.groupPermDenied'));
     const seeCheck = hasSeeCheck(grouplist[viewer.gid]);
@@ -936,8 +979,8 @@ export function threadRoutes(): Hono<ReadEnv> {
     const [cnt, r] = await Promise.all([
       db.prepare<{ c: number }>(`SELECT COUNT(*) AS c FROM ${P} WHERE quotepid = ?`).bind(pid).first<{ c: number }>(),
       db
-        .prepare<{ pid: number; uid: number; create_date: number; message_fmt: string; ok: number }>(
-          `SELECT pid,uid,create_date,message_fmt,ok FROM ${P} WHERE quotepid = ? ORDER BY create_date ASC ${off.sql}`,
+        .prepare<{ pid: number; uid: number; create_date: number; message_fmt: string; ok: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>(
+          `SELECT pid,uid,create_date,message_fmt,ok,anonymous,anon_name,anon_avatar FROM ${P} WHERE quotepid = ? ORDER BY create_date ASC ${off.sql}`,
         )
         .bind(pid, ...off.params)
         .all(),
@@ -963,22 +1006,37 @@ export function threadRoutes(): Hono<ReadEnv> {
         });
       }
     }
-    const toItem = (pidV: number, uid: number, createDate: number, messageFmt: string): PostReplyItem => {
-      const u = usersMap.get(uid);
+    const toItem = (row: {
+      pid: number;
+      uid: number;
+      create_date: number;
+      message_fmt: string;
+      anonymous?: number;
+      anon_name?: string;
+      anon_avatar?: string;
+    }): PostReplyItem => {
+      const u = usersMap.get(Number(row.uid));
+      const anon = isAnonymous(row);
+      const shown = publicAuthor(row, { uid: Number(row.uid), username: u?.username ?? '', avatar: u?.avatar ?? 0 });
       return {
-        pid: pidV,
-        uid,
-        username: u?.username ?? '',
-        avatar: u?.avatar ?? 0,
-        ...(u?.avatarAuto ? { avatar_auto: u.avatarAuto } : {}),
-        createDate,
-        messageFmt,
+        pid: Number(row.pid),
+        uid: shown.uid,
+        username: shown.username,
+        avatar: shown.avatar,
+        ...(shown.anonymous ? { anonymous: true } : {}),
+        ...(shown.avatar_auto
+          ? { avatar_auto: shown.avatar_auto }
+          : !anon && u?.avatarAuto
+            ? { avatar_auto: u.avatarAuto }
+            : {}),
+        createDate: Number(row.create_date),
+        messageFmt: String(row.message_fmt ?? ''),
       };
     };
     return ok(c, 'ok', {
       data: {
-        head: toItem(Number(head.pid), Number(head.uid), Number(head.create_date), String(head.message_fmt ?? '')),
-        list: rows.map((x) => toItem(Number(x.pid), Number(x.uid), Number(x.create_date), String(x.message_fmt ?? ''))),
+        head: toItem(head),
+        list: rows.map(toItem),
         page,
         size,
         total,
@@ -1163,8 +1221,11 @@ export function threadRoutes(): Hono<ReadEnv> {
         create_date: number;
         ok: number;
         likes: number;
+        anonymous?: number;
+        anon_name?: string;
+        anon_avatar?: string;
       }>(
-        `SELECT p.pid,p.uid,p.isfirst,p.doctype,p.quotepid,p.images,p.files,p.message_fmt,p.create_date,p.ok,COUNT(pl.uid) AS likes
+        `SELECT p.pid,p.uid,p.isfirst,p.doctype,p.quotepid,p.images,p.files,p.message_fmt,p.create_date,p.ok,p.anonymous,p.anon_name,p.anon_avatar,COUNT(pl.uid) AS likes
          FROM ${P} p JOIN bbs_post_like pl ON pl.pid = p.pid
          WHERE p.tid = ?${includeFirst ? '' : ' AND p.isfirst = 0'}
          GROUP BY p.pid HAVING likes >= ?
@@ -1219,14 +1280,21 @@ export function threadRoutes(): Hono<ReadEnv> {
     }
     const list: PostItem[] = rows.map((x) => {
       const u = uMap.get(Number(x.uid));
+      const anon = isAnonymous(x);
+      const shown = publicAuthor(x, { uid: Number(x.uid), username: u?.username ?? '', avatar: u?.avatar ?? 0 });
       return {
         pid: Number(x.pid),
         tid,
-        uid: Number(x.uid),
-        username: u?.username ?? '',
-        avatar: u?.avatar ?? 0,
-        ...((u?.uv ?? '0') !== '0' ? { v: u!.uv } : {}),
-        ...(u?.avatarAuto ? { avatar_auto: u.avatarAuto } : {}),
+        uid: shown.uid,
+        username: shown.username,
+        avatar: shown.avatar,
+        ...(shown.anonymous ? { anonymous: true } : {}),
+        ...(!anon && (u?.uv ?? '0') !== '0' ? { v: u!.uv } : {}),
+        ...(shown.avatar_auto
+          ? { avatar_auto: shown.avatar_auto }
+          : !anon && u?.avatarAuto
+            ? { avatar_auto: u.avatarAuto }
+            : {}),
         isfirst: Number(x.isfirst) as PostItem['isfirst'],
         doctype: Number(x.doctype) as PostItem['doctype'],
         quotepid: Number(x.quotepid),
@@ -1291,8 +1359,8 @@ export function threadRoutes(): Hono<ReadEnv> {
     ]);
     const ctx = makeAccessCtx(viewer, forumlist, grouplist);
     const r = await db
-      .prepare<{ pid: number; tid: number; uid: number; message_fmt: string; create_date: number; fid: number; top: number }>(
-        `SELECT p.pid,p.tid,p.uid,p.message_fmt,p.create_date,t.fid,t.top
+      .prepare<{ pid: number; tid: number; uid: number; message_fmt: string; create_date: number; fid: number; top: number; anonymous?: number; anon_name?: string; anon_avatar?: string }>(
+        `SELECT p.pid,p.tid,p.uid,p.message_fmt,p.create_date,p.anonymous,p.anon_name,p.anon_avatar,t.fid,t.top
          FROM ${P} p INNER JOIN ${T} t ON t.tid = p.tid
          WHERE p.isfirst = 0 AND p.quotepid = 0 AND p.ok = 1 AND t.ok = 1
          ORDER BY p.pid DESC LIMIT 20`,
@@ -1318,12 +1386,19 @@ export function threadRoutes(): Hono<ReadEnv> {
         .replace(/\s+/g, ' ')
         .trim();
       const chars = [...text];
-      return {
-        pid: Number(x.pid),
-        tid: Number(x.tid),
+      const shown = publicAuthor(x, {
         uid: Number(x.uid),
         username: users.get(Number(x.uid))?.username ?? '',
         avatar: users.get(Number(x.uid))?.avatar ?? 0,
+      });
+      return {
+        pid: Number(x.pid),
+        tid: Number(x.tid),
+        uid: shown.uid,
+        username: shown.username,
+        avatar: shown.avatar,
+        ...(shown.anonymous ? { anonymous: true } : {}),
+        ...(shown.avatar_auto ? { avatar_auto: shown.avatar_auto } : {}),
         text: chars.length > 25 ? `${chars.slice(0, 25).join('')}…` : text,
         createDate: Number(x.create_date),
       };
