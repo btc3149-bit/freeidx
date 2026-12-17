@@ -105,7 +105,10 @@ describe('SEO 生成侧单元（T2-7）', () => {
   });
 
   it('generateThreadSeoHtml：主题不存在 → false 且不写产物', async () => {
-    const { db } = fakeD1Sql([{ test: /FROM bbs_thread WHERE tid = \?/, first: null }]);
+    const { db } = fakeD1Sql([
+      { test: /FROM bbs_thread WHERE tid = \?/, first: null },
+      { test: /SELECT message_fmt FROM bbs_post WHERE tid = \? ORDER BY pid ASC/, first: null },
+    ]);
     const r2 = fakeR2();
     const env = { DB: db, CACHE: fakeKv(), FILES: r2, SITE_URL: 'http://localhost' };
     const ok = await generateThreadSeoHtml({ db: db as never, cache: new Cache(env as never, db as never), env: env as never }, 999);

@@ -20,7 +20,8 @@
     "i18n:progress": "node scripts/i18n-progress.mjs",
     "fonts:build": "node scripts/gen-font-subset.mjs",
     "fonts:check": "node scripts/check-fonts.mjs",
-    "images:optimize": "python scripts/optimize-images.py"
+    "images:optimize": "python scripts/optimize-images.py",
+    "images:backfill": "node scripts/backfill-attach-derivatives.mjs"
   },
   "devDependencies": {
     "eslint": "^9.34.0",

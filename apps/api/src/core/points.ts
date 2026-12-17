@@ -556,8 +556,9 @@ export async function upgradeGroupsByCredits(
     if ((results[i]?.meta?.changes ?? 0) !== 1) continue; // 会员挂组保护：changes=0 视为未升级
     const p = pending[i];
     if (!p) continue;
-    await core.cache.del(`user:${p.uid}`);
     changed.push(p);
   }
+  // 批量失效：一次 IN DELETE 替代逐 uid 的 N 条 D1 删除
+  if (changed.length) await core.cache.delMany(changed.map((p) => `user:${p.uid}`));
   return changed;
 }

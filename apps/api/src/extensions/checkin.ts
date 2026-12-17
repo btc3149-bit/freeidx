@@ -14,8 +14,8 @@ import type { ExtensionApi, ExtensionModule } from '../core/extensions/registry'
 import { loadSetting } from '../core/loaders';
 import { loadExtConfig } from '../core/ext-store';
 import { creditDeltaStmts, dayNo } from '../core/points';
+import { remember, type Cache } from '../core/cache';
 import type { D1b, Stmt } from '../core/db';
-import type { Cache } from '../core/cache';
 import { L } from '../core/i18n';
 
 const CHECKIN_EXT_ID = 'checkin';
@@ -194,6 +194,16 @@ interface CheckinTodayUser {
   createDate: number;
 }
 
+/** 今日签到人数（仅 COUNT；供 bootstrap 公开段使用，省掉游客首页额外打 /api/checkin） */
+export async function checkinTodayCount(db: D1b): Promise<number> {
+  const day = dayNo(Math.floor(Date.now() / 1000));
+  const cnt = await db
+    .prepare<{ c: number }>('SELECT COUNT(*) AS c FROM bbs_checkin WHERE day = ?')
+    .bind(day)
+    .first<{ c: number }>();
+  return Number(cnt?.c ?? 0);
+}
+
 export async function checkinToday(db: D1b, limit = 10): Promise<{ todayCount: number; todayUsers: CheckinTodayUser[] }> {
   const day = dayNo(Math.floor(Date.now() / 1000));
   const [cnt, rows] = await Promise.all([
@@ -279,7 +289,14 @@ export const checkinPlugin: ExtensionModule = {
       // runlevel 关站短路（§17.4 同 ads）：签到入口随站点关闭自动收起
       const setting = await loadSetting(cache, db);
       if (setting.runlevel <= RunLevel.CLOSED_SITE) return;
-      ext['checkin'] = { enabled: true, rewards: await loadCheckinRewards(cache, db) };
+      /* todayCount 是站点级公开数字（与访客无关），随 bootstrap 下发后游客首页无需再打
+         GET /api/checkin：60s 读穿缓存，避免每次 bootstrap 多一条 COUNT(bbs_checkin) 全表条件查询。 */
+      const todayKey = `checkin_today_count:${dayNo(Math.floor(Date.now() / 1000))}`;
+      const [rewards, todayCount] = await Promise.all([
+        loadCheckinRewards(cache, db),
+        remember(cache, todayKey, () => checkinTodayCount(db).catch(() => 0)).catch(() => 0),
+      ]);
+      ext['checkin'] = { enabled: true, rewards, todayCount };
     });
   },
 };

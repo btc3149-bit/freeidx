@@ -38,11 +38,30 @@ const b64urlDec = (part: string): Uint8Array => {
 
 const jsonB64url = (obj: unknown): string => b64urlEnc(enc.encode(JSON.stringify(obj)));
 
-async function hmac(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [
+/**
+ * HMAC CryptoKey 按密钥缓存（isolate 级）：verifyJwt 每次调用都 importKey 是热路径上的纯 CPU 开销，
+ * 后台 adminGuard 每个请求还要 verify + 重签两次。密钥通常只有 JWT_SECRET / ADMIN_JWT_SECRET 两把，
+ * 缓存 Promise 以合并并发首次导入，失败时清掉避免缓存坏条目。
+ */
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+function hmac(secret: string): Promise<CryptoKey> {
+  const hit = hmacKeyCache.get(secret);
+  if (hit) return hit;
+  const p = crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [
     'sign',
     'verify',
   ]);
+  // 密钥来源不可信导致 importKey 失败（极少数运行时错误）时不得永久缓存 rejected Promise
+  p.catch(() => {
+    if (hmacKeyCache.get(secret) === p) hmacKeyCache.delete(secret);
+  });
+  if (hmacKeyCache.size >= 16) {
+    // 防止外部密钥字符串无常轮换时无限增长；只保留最近使用的少量条目
+    const oldest = hmacKeyCache.keys().next().value;
+    if (oldest !== undefined) hmacKeyCache.delete(oldest);
+  }
+  hmacKeyCache.set(secret, p);
+  return p;
 }
 
 export async function signJwt(payload: JwtPayload, secret: string): Promise<string> {

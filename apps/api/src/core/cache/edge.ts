@@ -233,7 +233,7 @@ export function maybeCtx(c: unknown): Waiter | undefined {
  * 它们的结果随 viewer 的 gid 变化，置入本白名单会让登录用户看到游客副本（漏内容）。
  */
 const PUBLIC_READONLY: ReadonlyArray<RegExp> = [
-  /^\/api\/rank\/(?:threads|users|forum)$/,
+  /^\/api\/rank\/(?:threads|users|forum|list)$/,
   /^\/api\/insert-codes$/,
   /^\/api\/quick-reply-message$/,
   /^\/api\/online$/,
@@ -266,14 +266,16 @@ function randomToken(): string {
 }
 
 /**
- * `/files/*` 公共直链的参与资格：无 Authorization、无登录轨 Cookie 即可。
- * 刻意**不要求 csrf Cookie**（与上面的 API 口径不同）：那里要求 csrf 是为了不吞掉首访的
- * Set-Cookie 签发；本路径响应永不带 Set-Cookie、也不按访客定制，要求 csrf 只会让每个新访客
- * 的图片都多穿一次边缘（R2 照读），纯浪费。
+ * `/files/*` 公共直链的参与资格：公共前缀（avatar/forum/site）与访客身份无关，**不看登录轨 Cookie**
+ * —— 登录用户同样命中/回填边缘缓存。此前沿用 PERSONAL_COOKIE 判定，导致登录态访客每次刷新
+ * 头像/版块图标都绕过边缘直捅 Worker + R2（每图 1 次 Worker 请求 + 1 次 Class B），且缓存写入
+ * 也被登录态请求带偏成「游客预热、登录用户吃不到」。
+ * 仍跳过带 Authorization 的调用方（保持与 API 层同一口径，避免未来引入鉴权直链时误缓存）；
+ * 也刻意不要求 csrf Cookie：本路径响应永不带 Set-Cookie、也不按访客定制。
  */
-function isFileCacheEligible(req: { headers: Headers }): boolean {
+function isPublicFileCacheEligible(req: { headers: Headers }): boolean {
   if (req.headers.has('authorization')) return false;
-  return !PERSONAL_COOKIE.test(req.headers.get('cookie') ?? '');
+  return true;
 }
 
 /* ==================== 手动 stale-while-revalidate（双副本 + 内部重放） ==================== */
@@ -356,7 +358,7 @@ export function edgeCache() {
       // PUBLIC_READONLY 里的公共只读端点对登录轨也放开（响应体与访问者无关）；
       // 附件预览对登录轨放开**读**——写回分支拒绝登录轨写入，缓存里只会是游客可见的副本
       if (binary) {
-        if (attachPreview ? raw.headers.has('authorization') : !isFileCacheEligible(raw)) return next();
+        if (attachPreview ? raw.headers.has('authorization') : !isPublicFileCacheEligible(raw)) return next();
       } else if (!isCacheEligible(raw, c.req.path)) return next();
       const b = bucket();
       if (!b) return next();
@@ -441,7 +443,7 @@ export function edgeCache() {
 /**
  * 壳 HTML 的 TTL（秒）。
  *
- * 壳页只承载「启用主题 id + 站点语言 + 站点标题/描述」——全是**全站同值**的信息，
+ * 壳页只承载「启用主题 id + 站点语言 + 站点标题/描述 + 顶栏公共配置（setting.nav / ext.light）」——全是**全站同值**的信息，
  * 与请求路径、访客身份都无关（注入逻辑见 apps/api/src/index.ts 的 injectShell）。
  * 因此整个站点只占**一条**缓存条目、所有深链共用（见 shellKeyRequest），
  * 命中率不随长尾 URL 摊薄 —— 这是 HTML 缓存最容易做砸的地方。

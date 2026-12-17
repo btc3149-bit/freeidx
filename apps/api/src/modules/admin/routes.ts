@@ -1,5 +1,6 @@
 /**
  * 站点设置后台接口（T3-4，§5.3）：读写 kv 'setting' JSON。
+ *  GET /api/admin/session   后台会话探针（adminGuard 通过即 ok，后台壳渲染骨架前确认 admin_at 仍有效）
  *  GET /api/admin/setting   返回存储态（snake 键，供后台表单回显/编辑）
  *  PUT  /api/admin/setting   白名单合并写回 + 失效 L1 'setting'（前台 bootstrap/读路径下次即生效，零部署）
  *  PUT/DELETE /api/admin/setting/logo|favicon   站点 Logo / Favicon 上传与恢复（base64 → R2 site/，写 kv setting logo_url/favicon_url）
@@ -356,6 +357,13 @@ async function deleteSiteIcon(c: Ctx, kind: SiteIconKind) {
 
 export function adminRoutes(): Hono<ReadEnv> {
   const app = new Hono<ReadEnv>();
+
+  /**
+   * GET /api/admin/session —— 后台会话探针（adminGuard 已先校验 admin_at + gid=1，不额外查库）。
+   * 后台壳渲染骨架前先打这一枪：admin_at 缺失/过期/降组/改密吊销时守卫直接 403 NO_PERMISSION，
+   * 前端据此只弹重新验证登录框、不闪出任何后台页面；通过则回 { ok: true }。
+   */
+  app.get('/api/admin/session', (c) => ok(c, 'ok', { data: { ok: true } }));
 
   app.get('/api/admin/setting', async (c) => {
     const { db } = core(c);

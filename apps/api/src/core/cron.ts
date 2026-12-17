@@ -214,25 +214,35 @@ export async function attachGc(deps: CronDeps, now: number, limit = ATTACH_GC_BA
   // 反序（先删对象再删行）存在竞态：SELECT 与 DELETE 之间用户发帖把附件关联上（status→1、写 tid/pid），
   // 对象已被删、行又被无条件删掉 → 已发布帖子里的图片/附件永久丢失。
   // 代价是对象删除失败时行已不存在，孤儿对象由桶上 `tmp/` 生命周期规则兜底（原注释的兜底语义仍然成立）。
-  const removed: number[] = [];
-  for (const r of stale.results) {
-    const aid = Number(r.aid);
-    const del = await db
-      .prepare('DELETE FROM bbs_attach WHERE aid = ? AND status = 0 AND create_date < ?')
-      .bind(aid, now - DAY)
-      .run();
-    if (Number(del.meta?.changes ?? 0) === 0) continue; // 窗口内已被关联/已处理：跳过，绝不删对象
-    removed.push(aid);
+  //
+  // 子请求预算：逐条 DELETE + 逐条 R2 delete 是 2×N 次子请求（40 条 = 80 次，直接越过免费层
+  // 单 invocation 50 子请求硬上限，后半批静默失败）。改为：
+  //   ① 全部条件 DELETE 合进一次 D1 batch（1 次子请求，事务内逐条执行并各自回报 meta.changes）；
+  //   ② 仅对 changes>0 的行收集「原件 + 缩略图」key，一次 R2 批量删除（1 次子请求，R2 单次最多 1000 key）。
+  // 整轮固定 2 个子请求，且仍保持「删行成功才删对象」的竞态保护。
+  const delStmts = stale.results.map(
+    (r) =>
+      db
+        .prepare('DELETE FROM bbs_attach WHERE aid = ? AND status = 0 AND create_date < ?')
+        .bind(Number(r.aid), now - DAY) as unknown as Stmt,
+  );
+  const delRes = await db.batch(delStmts);
+  const keys: string[] = [];
+  let removedCount = 0;
+  for (let i = 0; i < stale.results.length; i++) {
+    const r = stale.results[i]!;
+    if (Number((delRes[i] as D1Result | undefined)?.meta?.changes ?? 0) === 0) continue; // 窗口内已被关联/已处理
+    removedCount++;
+    keys.push(...attachObjectKeys(Number(r.aid), String(r.filename)));
+  }
+  if (keys.length && files && typeof files.delete === 'function') {
     try {
-      // 原件 + 缩略图一次批删（R2 批量删除按 1 个子请求计，不突破 ATTACH_GC_BATCH 的子请求预算）
-      if (files && typeof files.delete === 'function') {
-        await Promise.resolve(files.delete(attachObjectKeys(aid, String(r.filename))));
-      }
+      await Promise.resolve(files.delete(keys));
     } catch {
       /* 尽力而为：对象没删掉成为孤儿，由桶上 tmp/ 生命周期规则最终清理 */
     }
   }
-  return removed.length;
+  return removedCount;
 }
 
 /** 读取上次水位算出本次推送窗口（只读，不落水位；成功执行后才落，见 dispatchPluginCrons） */
@@ -323,7 +333,8 @@ export async function handleScheduled(
       // 会员到期回落（0005）：过期且仍挂组的会员降回 vip_from_gid 原组并清标记（闭环「到期=出组」）。
       try {
         const rows = await demoteExpiredVip(db, deps.now);
-        for (const r of rows) await cache.del(`user:${r.uid}`);
+        // 批量失效（单条 IN DELETE，替代逐 uid 的 N 条 D1 删除）
+        if (rows.length) await cache.delMany(rows.map((r) => `user:${r.uid}`));
         if (rows.length) console.log(`[cron:vip-fallback] demoted=${rows.length}`);
       } catch (err) {
         console.warn('[cron:vip-fallback] failed:', err instanceof Error ? err.message : err);

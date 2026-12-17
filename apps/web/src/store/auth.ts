@@ -5,6 +5,7 @@ import {
   type AnnouncementItem,
   type ForumNode,
   type GroupRow,
+  type NavItem,
   type SiteSetting,
   type UserBrief,
 } from '@freeidx/shared';
@@ -59,6 +60,37 @@ function writeNavSnapshot(forumlist: ForumNode[], grouplist: GroupRow[]): void {
 
 /** 模块求值期同步读取（main.tsx 在 render 前 import 本模块 → 首帧即可用） */
 const navSnapshot = readNavSnapshot();
+
+declare global {
+  interface Window {
+    /** Worker 壳注入的自定义顶栏导航（setting.nav 公开配置）：null = 未配置 → 前台回落版块列表 */
+    __FI_NAV__?: NavItem[] | null;
+    /** Worker 壳注入的简蓝主题配置（bootstrap ext.light 同构）：null = 插件停用 */
+    __FI_LIGHT__?: Record<string, unknown> | null;
+  }
+}
+
+/**
+ * 首帧公共配置：自定义顶栏导航（setting.nav）。
+ *
+ * 来源是 SPA 壳 HTML 的内联注入（见 apps/api 的 injectShell），与 forumlist 的 localStorage 快照互补：
+ *  - 全站同值、不含任何访客数据，随壳页边缘缓存（≤120s）更新，首访也能在首帧就拿到正确导航；
+ *  - 本站后台「导航栏设置」配了自定义导航后，bootstrap 到达前 setting 为空会被当成「未配置」回落版块列表，
+ *    版块快照先到 → 顶栏先显示一整排版块名，bootstrap 回来才换成自定义导航（顶栏跳变）。
+ * 壳未注入（本地 dev / 旧 HTML 缓存）时返回 undefined，调用方沿用原回落逻辑。
+ */
+export function shellNavItems(): NavItem[] | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const v = window.__FI_NAV__;
+  return Array.isArray(v) ? v : undefined;
+}
+
+/** 首帧公共配置：简蓝主题配置（bootstrap ext.light 同构），壳未注入时返回 undefined */
+export function shellLight(): Record<string, unknown> | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const v = window.__FI_LIGHT__;
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : undefined;
+}
 
 interface AuthState {
   loaded: boolean;

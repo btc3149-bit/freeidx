@@ -6,7 +6,7 @@
  *  - 韧性：整体 try/catch，失败仅回落到分发侧模板串兜底，绝不影响写请求成功语义。
  */
 import type { Context } from 'hono';
-import type { D1b } from '../../core/db';
+import type { D1b, Stmt } from '../../core/db';
 import type { Cache } from '../../core/cache';
 import type { Env } from '../../types/env';
 import { loadSetting } from '../../core/loaders';
@@ -50,19 +50,23 @@ export const seoKey = (tid: number): string => `seo/${tid}.html`;
 export async function generateThreadSeoHtml(deps: SeoDeps, tid: number): Promise<boolean> {
   try {
     const { db, cache, env } = deps;
-    const th = await db
-      .prepare<ThreadSeoRow>(
-        'SELECT tid,subject,username,create_date,posts,views,ok,content_buy,anonymous,anon_name FROM bbs_thread WHERE tid = ?',
-      )
-      .bind(tid)
-      .first<ThreadSeoRow>();
+    // 主题行 + 首帖正文互不依赖：合进单次 D1 batch（1 子请求 / 1 轮往返）；
+    // 定时重建每轮最多 10 条，逐条少 1 次子请求（且少 1 轮 RTT）。
+    const [thRes, firstRes] = await db.batch([
+      db
+        .prepare(
+          'SELECT tid,subject,username,create_date,posts,views,ok,content_buy,anonymous,anon_name FROM bbs_thread WHERE tid = ?',
+        )
+        .bind(tid) as unknown as Stmt,
+      db
+        .prepare('SELECT message_fmt FROM bbs_post WHERE tid = ? ORDER BY pid ASC LIMIT 1')
+        .bind(tid) as unknown as Stmt,
+    ]);
+    const th = (thRes?.results?.[0] ?? null) as ThreadSeoRow | null;
     if (!th) return false;
     // tt_check：未过审/回收站主题不产出静态页（返回 false → 调用方 deleteThreadSeoHtml 清旧产物）
     if (Number(th.ok) !== 1) return false;
-    const first = await db
-      .prepare<{ message_fmt: string }>('SELECT message_fmt FROM bbs_post WHERE tid = ? ORDER BY pid ASC LIMIT 1')
-      .bind(tid)
-      .first<{ message_fmt: string }>();
+    const first = (firstRes?.results?.[0] ?? null) as { message_fmt: string } | null;
 
     const setting = await loadSetting(cache, db);
     const t = createApiT(setting.lang);

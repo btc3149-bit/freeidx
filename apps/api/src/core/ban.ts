@@ -52,7 +52,7 @@ export async function liftExpiredBans(core: { db: D1b; cache: Cache }, now: numb
       .prepare('UPDATE bbs_user_ban SET lifted_at = ? WHERE lifted_at = 0 AND expire_date > 0 AND expire_date <= ?')
       .bind(now, now),
   ]);
-  // 缓存失效必须逐条：L2 是按 key 的 DELETE，不能一次 IN
-  for (const uid of uids) await core.cache.del(`user:${uid}`);
+  // 批量失效：单条 IN DELETE（逐 uid 会发出 N 条 D1 查询，200 行时越过单次 50 条上限）
+  await core.cache.delMany(uids.map((uid) => `user:${uid}`));
   return uids.length;
 }

@@ -46,12 +46,11 @@ export interface ForumNode {
   threads: number;
   todayposts: number;
   todaythreads?: number;
-  /** SEO 标题（0028，单值）。**不下发多语言映射**：前端零引用，SEO 产物由 prerender
-   *  直接查库、固定按站点语言取词生成（apps/api/src/modules/seo/core.ts），
-   *  10 个语言副本里只有 1 个会进 HTML —— 下发整份 map 每次 bootstrap 要多背 11KB。 */
-  seoTitle: string;
-  /** SEO 关键词（0028，单值；多语言映射同上，不下发） */
-  seoKeywords: string;
+  /** SEO 标题（0028，单值）。**bootstrap 不下发**：前端零引用，SEO 产物由 prerender
+   *  直接查库、固定按站点语言取词生成（apps/api/src/modules/seo/core.ts）；字段保留可选兼容旧数据/主题。 */
+  seoTitle?: string;
+  /** SEO 关键词（0028，单值；bootstrap 不下发，同上） */
+  seoKeywords?: string;
   /** 版块图标版本号（存"最后更新时间"，>0 即有图标） */
   icon?: number;
   /** 自定义图标直链（后台上传，/files/forum/{fid}.xxx?v=ts）；空 = 前台用内置默认图 */
@@ -73,9 +72,10 @@ export interface ForumNode {
 /**
  * GET /api/forums/briefs：版块简介多语言（0028）的按需下发。
  * 由发现页「全部版块」网格消费；只含当前访问者可见且**配了多语言简介**的版块。
+ * 带 `?lang=xx` 时按单语言精简下发 `{ fid, brief }`（约 1/10 体积）；不带 lang 保留旧的全量 `briefI18n` 形态兼容。
  */
 export interface ForumBriefsPayload {
-  list: Array<{ fid: number; briefI18n: Record<string, string> }>;
+  list: Array<{ fid: number; brief?: string; briefI18n?: Record<string, string> }>;
 }
 
 /** 列表行：thread 反规范化列 → 零 JOIN 零 user 查询（§5.2） */
@@ -278,6 +278,8 @@ export interface ThreadDetail {
   next?: { tid: number; subject: string } | null;
   /** 匿名主题（0035）：作者卡资料（按匿名展示名聚合，仅 anonymous 主题下发；非匿名主题无此字段） */
   anonAuthor?: AnonAuthor;
+  /** 非匿名主题的作者卡资料（与 anonAuthor 同构，随详情一次下发，前端无需再请求 /api/users/:uid） */
+  author?: AnonAuthor;
 }
 
 /** 收藏者：GET /api/threads/:tid/favoriters */
@@ -472,6 +474,8 @@ export interface CreateThreadReq {
   anonymous?: boolean;
   /** 匿名展示名（≤20 字；留空使用插件默认匿名名）；仅在 anonymous=true 时生效 */
   anonName?: string;
+  /** 发帖幂等键（0037）：同一份内容重试复用同一 token；重复请求返回原 tid/pid，不再落第二条主题 */
+  clientToken?: string;
 }
 
 export interface CreatePostReq {

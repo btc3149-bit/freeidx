@@ -104,6 +104,8 @@ async function createThread(c: Ctx): Promise<Response> {
       // 匿名发帖（idx_anon_post）：严格布尔口径（1/'1' 兼容外部 JSON 客户端）
       anonymous: b.anonymous === true || (b.anonymous as unknown) === 1 || (b.anonymous as unknown) === '1',
       anonName: typeof b.anonName === 'string' ? b.anonName : '',
+      // 发帖幂等键（0037）：空/非法按未提供处理
+      clientToken: typeof b.clientToken === 'string' ? b.clientToken : '',
     },
     ipLongOf(c),
     t,

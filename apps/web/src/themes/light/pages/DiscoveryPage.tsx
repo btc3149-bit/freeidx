@@ -19,7 +19,7 @@ import {
   type RankUserItem,
 } from '../../../lib/api';
 import { useAuth } from '../../../store/auth';
-import { useForumName, useLocalizedName, useT } from '../../../lib/i18n';
+import { useForumName, useLang, useLocalizedName, useT } from '../../../lib/i18n';
 import { useLight } from '../../../store/theme';
 import { Carousel } from '../../../components/Carousel';
 import { Avatar } from '../../../components/Avatar';
@@ -145,18 +145,23 @@ export function DiscoveryPage() {
     enabled: discOn,
   });
   /* 版块简介多语言（0028）：bootstrap 不再下发（实测占整包 gzip 的 66%），只有本页「全部版块」
-     需要，故按需拉一次（边缘缓存 300s）。briefMap 为空时逐条回退单值 brief / 旧快照字段。 */
+     需要，故按当前界面语言按需拉单语言版（边缘缓存 300s）；切语言时按新 lang 重新拉取。
+     briefMap 为空时逐条回退单值 brief。 */
+  const uiLang = useLang();
   const briefs = useQuery({
-    queryKey: ['forum-briefs'],
-    queryFn: getForumBriefs,
+    queryKey: ['forum-briefs', uiLang],
+    queryFn: () => getForumBriefs(uiLang),
     staleTime: 300_000,
     enabled: discOn,
   });
   const briefMap = useMemo(() => {
     const m = new Map<number, Record<string, string>>();
-    for (const b of briefs.data?.list ?? []) m.set(b.fid, b.briefI18n);
+    for (const b of briefs.data?.list ?? []) {
+      if (b.brief) m.set(b.fid, { [uiLang]: b.brief });
+      else if (b.briefI18n) m.set(b.fid, b.briefI18n);
+    }
     return m;
-  }, [briefs.data]);
+  }, [briefs.data, uiLang]);
   /** 在线人数：随 bootstrap 下发（原先是一次独立的 GET /api/online?summary=1） */
   const onlineCount = useAuth((s) => s.online);
 
@@ -226,7 +231,7 @@ export function DiscoveryPage() {
                           </span>
                         </div>
                         <p className="mt-1.5 line-clamp-2 text-xs leading-5 text-lt-grey">
-                          {localized(f.brief, briefMap.get(f.fid) ?? f.briefI18n)}
+                          {localized(f.brief, briefMap.get(f.fid))}
                         </p>
                         {mods && (
                           <p className="mt-1 flex items-center gap-1 text-xs text-lt-grey">

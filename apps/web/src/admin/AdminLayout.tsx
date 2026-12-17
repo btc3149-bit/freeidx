@@ -6,11 +6,16 @@
  *  - 顶栏/页脚白底 + 发丝线；右下「回到顶部」圆形白钮（滚动 >0 淡入）；
  *  - 顶栏标题 = 所属侧栏菜单名（见 routeTitle：与侧栏共用同一份 MENU 文案），同一个值同时驱动 `<title>`。
  * 闸门（见 AdminGate.tsx）：bootstrap 未 loaded → 居中占位；未登录 → 只渲染登录框；gid≠1 → 无权限卡；
- * 三者都不渲染侧栏/顶栏/页脚，骨架只给能进后台的站长看。admin_at 过期由各页 ErrorState 就地唤起登录弹窗（AdminLoginModal）。
+ * 三者都不渲染侧栏/顶栏/页脚，骨架只给能进后台的站长看。
+ * admin_at 失效（守卫 403 NO_PERMISSION）：api 层把 loginModal 切到强制重验态（reauth），
+ * 本组件随即返回「整屏只挂 AdminLoginModal」的分支——不渲染侧栏/顶栏/页面的任何内容；
+ * 渲染骨架前还要先过会话探针（GET /api/admin/session），探针落定前只占位，
+ * 保证过期态下后台骨架一帧都不闪出来。重验成功后原地恢复原页面并重取数据。
  */
 import { Suspense, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router';
-import { GroupId, type AdminKey } from '@freeidx/shared';
+import { Code, GroupId, type AdminKey } from '@freeidx/shared';
+import { ApiError, onAdminGuardDenied } from '../lib/api';
 import { useAuth } from '../store/auth';
 import { Avatar } from '../components/Avatar';
 import { Icon, type IconName } from '../components/icons';
@@ -18,6 +23,8 @@ import { useAdminDictReady, useAdminT, type AdminT } from './t';
 import { Card, cx } from './ui';
 import { AdminLoginModal } from './AdminLoginModal';
 import { AdminGateLoading, AdminGateNotice, AdminLoginGate } from './AdminGate';
+import { checkAdminSession } from './api';
+import { useAdminLoginModal } from './loginModal';
 import { PageLoading } from '../components/PageLoading';
 import brandWordmark from '../assets/brand-wordmark.svg';
 
@@ -158,21 +165,62 @@ export function AdminLayout() {
   const [open, setOpen] = useState(false);
   const title = routeTitle(location.pathname, t);
   const isAdmin = Number(me?.gid) === GroupId.ADMIN;
+  /* 后台令牌态：
+     - reauth（loginModal，全局）：守卫已判 admin_at 失效 → 强制重验，整屏只挂登录弹窗；
+     - verified（本组件局部）：本次进入后台后 admin_at 已确认有效（探针通过/刚重验成功），
+       探针落定前不渲染骨架；组件卸载（离开后台区）即随之作废，下次进后台重新探针 */
+  const reauth = useAdminLoginModal((s) => s.reauth);
+  const requireReauth = useAdminLoginModal((s) => s.requireReauth);
+  const clearReauth = useAdminLoginModal((s) => s.clearReauth);
+  const [verified, setVerified] = useState(false);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  /* `<title>`：闸门外不暴露后台页名——加载中留站点名、未登录显示「管理登陆」；
+  /* 后台守卫 403 → 强制重验态（只在后台区挂载期间生效）：卸载时注销通知并清掉重验态，
+     离开后台后迟到的 403 响应不会再改状态，下次进后台从干净态重新探针 */
+  useEffect(() => {
+    onAdminGuardDenied(requireReauth);
+    return () => {
+      onAdminGuardDenied(null);
+      clearReauth();
+    };
+  }, [requireReauth, clearReauth]);
+
+  /* 渲染骨架前的会话探针：admin_at 缺失/过期时守卫回 403 NO_PERMISSION，api 层同时把
+     loginModal 切到强制重验态（requireReauth）；探针未落定前只显示居中占位，不提前闪出后台骨架。
+     非守卫错误（断网/5xx）不拦后台：记为已确认，交给各页自己的错误态兜底。 */
+  useEffect(() => {
+    if (!loaded || !isAdmin || reauth || verified) return;
+    let alive = true;
+    void checkAdminSession()
+      .then(() => {
+        if (alive) setVerified(true);
+      })
+      .catch((e: unknown) => {
+        if (!alive) return;
+        // 守卫 403：api 层已置 reauth（渲染分支改走登录弹窗），这里不再标记有效
+        if (e instanceof ApiError && e.status === 403 && e.code === Code.NO_PERMISSION) return;
+        setVerified(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [loaded, isAdmin, reauth, verified]);
+
+  /* `<title>`：闸门外不暴露后台页名——加载中留站点名、未登录/待重验显示「管理登陆」；
      进骨架后取顶栏标题（无站点名后缀）。只有「后台页面不存在」这类不属任何侧栏菜单的路径取到 null；
      SPA 只有一个 document，留空会一直空到用户回前台，所以这里为空时退回站点名（§7 记为有意偏离）。 */
   useEffect(() => {
     document.title = !loaded
       ? (setting?.sitename ?? '')
-      : !me
+      : !me || reauth
         ? t('admin_login', '管理登陆')
-        : (title ?? setting?.sitename ?? '');
-  }, [loaded, me, title, setting?.sitename, t]);
+        : !verified
+          ? (setting?.sitename ?? '')
+          : (title ?? setting?.sitename ?? '');
+  }, [loaded, me, reauth, verified, title, setting?.sitename, t]);
 
   /* 闸门：未落地 → 居中占位；未登录 → 只渲染登录框；非管理员 → 无权限卡。
      三者一律不渲染侧栏/顶栏/页脚（后台骨架只给能进后台的站长看）。 */
@@ -181,6 +229,18 @@ export function AdminLayout() {
   if (!isAdmin) {
     return <AdminGateNotice title={t('admin_index_page', '后台')} message={t('no_privilege', '当前账号不是管理员，无法进入后台')} />;
   }
+  /* admin_at 失效（守卫 403）：整屏只挂二次验证登录弹窗（不可关闭），
+     不渲染侧栏/顶栏/内容区——过期态下后台页面内容一帧都不显示。
+     重验成功回调把本次后台会话记为已确认有效，解除重验态后直接恢复骨架与原页面。 */
+  if (reauth) {
+    return (
+      <div className="theme-adm min-h-dvh bg-canvas text-ink">
+        <AdminLoginModal onResolved={() => setVerified(true)} />
+      </div>
+    );
+  }
+  /* 会话探针未通过前只占位，不提前闪出后台骨架 */
+  if (!verified) return <AdminGateLoading />;
 
   /* 顶栏图标钮：圆角方钮，hover 浅灰底，图标染墨色 */
   const headCls = 'flex h-[2.25rem] items-center rounded-[6px] px-2.5 text-ink-soft transition-colors hover:bg-canvas hover:text-ink';
@@ -248,7 +308,17 @@ export function AdminLayout() {
             <Link to="/" className={headCls} title={t('front_index_page', '前台首页')}>
               <Icon name="home" className="size-5" />
             </Link>
-            <button type="button" className={cx(headCls, 'cursor-pointer bg-transparent border-0')} title={t('logout', '退出')} onClick={() => void signOut()}>
+            <button
+              type="button"
+              className={cx(headCls, 'cursor-pointer bg-transparent border-0')}
+              title={t('logout', '退出')}
+              onClick={() => {
+                /* 登出会清掉 admin_at Cookie：同步清后台鉴权态，下次登录进来重新走探针确认 */
+                setVerified(false);
+                clearReauth();
+                void signOut();
+              }}
+            >
               <Icon name="logout" className="size-5" />
             </button>
           </div>

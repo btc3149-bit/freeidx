@@ -320,7 +320,7 @@ describe('边缘缓存：公共图片（附件预览）', () => {
     await first.env.FILES.put('attach/202410/x.png', 'IMG', { httpMetadata: { contentType: 'image/png' } });
     const a = await hit('/api/attachments/42/preview', {}, first as never);
     expect(a.res.headers.get('x-edge-cache')).toBe('MISS');
-    expect(a.res.headers.get('cache-control')).toBe('public, max-age=86400');
+    expect(a.res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
 
     expect(freshEntries().length).toBe(1);
     const [key, stored] = Array.from(edge.entries.entries())[0]!;
@@ -328,11 +328,11 @@ describe('边缘缓存：公共图片（附件预览）', () => {
     expect(key).toContain('fi-ua=human');
     expect(key).not.toContain('fi-lang');
     // 副本保留源头 max-age（浏览器命中边缘后仍按 1 天缓存，不能退化成每次刷新都回源）
-    expect(new Headers(stored.headers).get('cache-control')).toBe('public, max-age=86400');
+    expect(new Headers(stored.headers).get('cache-control')).toBe('public, max-age=31536000, immutable');
 
     const second = await hit('/api/attachments/42/preview', { 'accept-language': 'en-US,en;q=0.9' }, attachEnv() as never);
     expect(second.res.headers.get('x-edge-cache')).toBe('HIT');
-    expect(second.res.headers.get('cache-control')).toBe('public, max-age=86400');
+    expect(second.res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
     expect(second.source.calls.length).toBe(0); // 不读 bbs_attach / bbs_thread / bbs_kv
     expect(await second.res.text()).toBe('IMG');
   });

@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import { Code, PageSize } from '@freeidx/shared';
 import { AppError, ok } from '../../middleware/envelope';
 import { THREAD_LIST_COLS, USER_PUBLIC_COLS, T } from '../../core/db/columns';
+import type { Stmt } from '../../core/db';
 import { cursorCond } from '../../core/db/paginate';
 import { postListAccessFilter, threadListAccessFilter, type AccessCtx } from '../../core/access';
 import { loadForumlist, loadGrouplist, loadViewer, makeAccessCtx } from '../../core/loaders';
@@ -75,27 +76,35 @@ export function userRoutes(): Hono<ReadEnv> {
     const { db, cache } = core(c);
     const uid = intParam(c.req.param('uid'));
     const [grouplist, viewer] = await Promise.all([loadGrouplist(cache, db), loadViewer(cache, db, c)]);
-    const u = await db
-      .prepare<Record<string, number | string>>(`SELECT ${USER_PUBLIC_COLS} FROM bbs_user WHERE uid = ?`)
-      .bind(uid)
-      .first<Record<string, number | string>>();
+    // 资料行 + 在线态 + 社交计数 + 访问者关注态互不依赖：合并为单次 D1 batch
+    // （1 子请求 / 1 轮往返；原为「资料行 → 4~5 条并行」两轮串行，作者卡/个人主页每次打开都走这里）
+    const stmts: Stmt[] = [
+      db.prepare(`SELECT ${USER_PUBLIC_COLS} FROM bbs_user WHERE uid = ?`).bind(uid) as unknown as Stmt,
+      db
+        .prepare('SELECT last_date FROM bbs_session WHERE uid = ? ORDER BY last_date DESC LIMIT 1')
+        .bind(uid) as unknown as Stmt,
+      db.prepare('SELECT COUNT(*) AS c FROM bbs_follow WHERE followee_uid = ?').bind(uid) as unknown as Stmt,
+      db.prepare('SELECT COUNT(*) AS c FROM bbs_follow WHERE follower_uid = ?').bind(uid) as unknown as Stmt,
+    ];
+    if (viewer.uid > 0) {
+      stmts.push(
+        db
+          .prepare('SELECT 1 AS x FROM bbs_follow WHERE follower_uid = ? AND followee_uid = ?')
+          .bind(viewer.uid, uid) as unknown as Stmt,
+      );
+    }
+    const res = await db.batch(stmts);
+    const first = (i: number): Record<string, unknown> | null =>
+      ((res[i]?.results?.[0] as Record<string, unknown> | undefined) ?? null);
+    const u = first(0) as Record<string, number | string> | null;
     if (!u) throw new AppError(Code.NOT_FOUND, t('common.userNotFound'));
     const group = grouplist[Number(u.gid)];
     const avatarAuto = avatarAutoOf(Number(u.avatar), u.avatar_auto);
-
-    // online + 社交计数并行取（A 组：A6 在线 / A3 关注）
     const ts = now();
-    const [sess, followers, following, followed] = await Promise.all([
-      db.prepare<{ last_date: number }>('SELECT last_date FROM bbs_session WHERE uid = ? ORDER BY last_date DESC LIMIT 1').bind(uid).first<{ last_date: number }>(),
-      db.prepare<{ c: number }>('SELECT COUNT(*) AS c FROM bbs_follow WHERE followee_uid = ?').bind(uid).first<{ c: number }>(),
-      db.prepare<{ c: number }>('SELECT COUNT(*) AS c FROM bbs_follow WHERE follower_uid = ?').bind(uid).first<{ c: number }>(),
-      viewer.uid > 0
-        ? db
-            .prepare<{ x: number }>('SELECT 1 AS x FROM bbs_follow WHERE follower_uid = ? AND followee_uid = ?')
-            .bind(viewer.uid, uid)
-            .first<{ x: number }>()
-        : Promise.resolve(null),
-    ]);
+    const sess = first(1) as { last_date: number } | null;
+    const followers = first(2) as { c: number } | null;
+    const following = first(3) as { c: number } | null;
+    const followed = viewer.uid > 0 ? first(4) : null;
     return ok(c, 'ok', {
       data: {
         uid: Number(u.uid),

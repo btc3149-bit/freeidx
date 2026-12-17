@@ -11,7 +11,7 @@
 --   pnpm --filter @freeidx/api db:apply && pnpm --filter @freeidx/api db:schema:dump
 -- 并把 migrations/ 与 schema.sql 一起提交。
 --
--- 对象统计：36 表 / 81 索引
+-- 对象统计：36 表 / 82 索引
 
 -- ===== 表（36）=====
 CREATE TABLE bbs_ad_slot (
@@ -379,7 +379,8 @@ CREATE TABLE bbs_thread (
   lang TEXT NOT NULL DEFAULT '',
   anonymous INTEGER NOT NULL DEFAULT 0,
   anon_name TEXT NOT NULL DEFAULT '',
-  anon_avatar TEXT NOT NULL DEFAULT ''
+  anon_avatar TEXT NOT NULL DEFAULT '',
+  client_token TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE bbs_thread_top (
@@ -474,7 +475,7 @@ CREATE TABLE bbs_vip_plan (
   gid INTEGER NOT NULL DEFAULT 0
 );
 
--- ===== 索引（81）=====
+-- ===== 索引（82）=====
 CREATE INDEX bbs_ad_slot_position ON bbs_ad_slot (position, enabled, sort);
 
 CREATE INDEX bbs_announcement_isshow ON bbs_announcement (isshow, aid);
@@ -580,6 +581,8 @@ CREATE INDEX bbs_session_last_date ON bbs_session (last_date);
 CREATE INDEX bbs_session_uid_last_date ON bbs_session (uid, last_date);
 
 CREATE INDEX bbs_thread_anon_name ON bbs_thread (anonymous, anon_name, ok);
+
+CREATE UNIQUE INDEX bbs_thread_client_token ON bbs_thread (uid, client_token) WHERE client_token <> '';
 
 CREATE INDEX bbs_thread_fid_digest ON bbs_thread (fid, digest, tid);
 

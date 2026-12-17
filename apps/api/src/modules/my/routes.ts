@@ -247,23 +247,29 @@ async function meStats(c: Ctx): Promise<Response> {
   const cache = c.get('cache');
   const v = await loadViewer(cache, db, c);
   if (v.uid <= 0) throw new AppError(Code.NOT_LOGIN, t('common.pleaseLogin'));
-  const u = await db
-    .prepare<Record<string, number | string>>(
-      `SELECT ${USER_PUBLIC_COLS}, email, golds, rmbs, login_ip, logins, vip_expire_at FROM bbs_user WHERE uid = ?`,
-    )
-    .bind(v.uid)
-    .first<Record<string, number | string>>();
+  // 资料行与新回帖计数合并进单次 D1 batch（计数把 login_date 用标量子查询读库，消除对上一行结果的依赖）；
+  // grouplist 走缓存，与之并行。原为「资料行 → grouplist → 计数」三轮串行。
+  const [grouplist, res] = await Promise.all([
+    loadGrouplist(cache, db),
+    db.batch([
+      db
+        .prepare(
+          `SELECT ${USER_PUBLIC_COLS}, email, golds, rmbs, login_ip, logins, vip_expire_at FROM bbs_user WHERE uid = ?`,
+        )
+        .bind(v.uid) as unknown as Stmt,
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM bbs_post p INNER JOIN bbs_thread t ON t.tid = p.tid
+           WHERE t.uid = ? AND p.isfirst = 0 AND p.create_date > (SELECT login_date FROM bbs_user WHERE uid = ?)`,
+        )
+        .bind(v.uid, v.uid) as unknown as Stmt,
+    ]),
+  ]);
+  const u = (res[0]?.results?.[0] ?? null) as Record<string, number | string> | null;
   if (!u) throw new AppError(Code.NOT_LOGIN, t('common.accountNotFound'));
-  const grouplist = await loadGrouplist(cache, db);
   const gid = Number(u.gid);
   const avatarAuto = avatarAutoOf(Number(u.avatar), u.avatar_auto);
-  const newReplies = await db
-    .prepare<{ c: number }>(
-      `SELECT COUNT(*) AS c FROM bbs_post p INNER JOIN bbs_thread t ON t.tid = p.tid
-       WHERE t.uid = ? AND p.isfirst = 0 AND p.create_date > ?`,
-    )
-    .bind(v.uid, Number(u.login_date ?? 0))
-    .first<{ c: number }>();
+  const newReplies = (res[1]?.results?.[0] ?? null) as { c: number } | null;
   return ok(c, 'ok', {
     data: {
       uid: v.uid,

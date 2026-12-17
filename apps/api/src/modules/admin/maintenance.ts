@@ -27,7 +27,7 @@ import { BUDGET } from '../../core/db/budget';
 import type { D1b } from '../../core/db';
 import { attachGc, calibrateCounters, cronFiveMin } from '../../core/cron';
 import { queueGc } from '../../core/queue';
-import { attachObjectKeys, filesBucket } from '../attach/core';
+import { attachObjectKeys, filesBucket, mediumKey, thumbKey } from '../attach/core';
 import { adminUidOf, core, intParam, readJsonObject, type ReadEnv } from '../shared';
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -366,15 +366,15 @@ async function judgePage(db: D1b, prefix: R2Prefix, keys: string[]): Promise<{ u
   }
 
   if (prefix === 'attach') {
-    /* attach/ 下有两类对象：正式附件 `attach/YYYYmm/xxx.ext`（对照 bbs_attach.filename）
-       与列表缩略图 `attach/thumb/{aid}.webp`（对照 bbs_attach.aid）。
-       必须分别反查——只按 filename 查会把缩略图判成孤儿并删掉（页面缩略图静默回退原图/404）。 */
-    const thumbRe = /^attach\/thumb\/(\d+)\.webp$/;
+    /* attach/ 下有三类对象：正式附件 `attach/YYYYmm/xxx.ext`（对照 bbs_attach.filename）
+       与派生图 `attach/thumb/{aid}.webp`、`attach/medium/{aid}.webp`（对照 bbs_attach.aid）。
+       必须分别反查——只按 filename 查会把派生图判成孤儿并删掉（页面缩略图静默回退原图/404）。 */
+    const derivedRe = /^attach\/(?:thumb|medium)\/(\d+)\.webp$/;
     const plain: string[] = [];
-    const thumbAids: number[] = [];
+    const derivedAids: number[] = [];
     for (const k of keys) {
-      const m = thumbRe.exec(k);
-      if (m) thumbAids.push(Number(m[1]));
+      const m = derivedRe.exec(k);
+      if (m) derivedAids.push(Number(m[1]));
       else plain.push(k);
     }
     const alive = new Set<string>();
@@ -386,13 +386,16 @@ async function judgePage(db: D1b, prefix: R2Prefix, keys: string[]): Promise<{ u
         .all();
       for (const r of rows.results) alive.add(String(r.filename));
     }
-    if (thumbAids.length) {
-      const placeholders = thumbAids.map(() => '?').join(',');
+    if (derivedAids.length) {
+      const placeholders = derivedAids.map(() => '?').join(',');
       const rows = await db
         .prepare<{ aid: number }>(`SELECT aid FROM bbs_attach WHERE aid IN (${placeholders})`)
-        .bind(...thumbAids)
+        .bind(...derivedAids)
         .all();
-      for (const r of rows.results) alive.add(`attach/thumb/${Number(r.aid)}.webp`);
+      for (const r of rows.results) {
+        alive.add(thumbKey(Number(r.aid)));
+        alive.add(mediumKey(Number(r.aid)));
+      }
     }
     const unused = keys.filter((k) => !alive.has(k));
     return { unused, used: keys.length - unused.length };

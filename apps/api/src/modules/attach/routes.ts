@@ -1,6 +1,6 @@
 /**
  * R2 附件全流程（T2-8，§9）：
- *  POST   /api/attachments                  上传（base64 `data` 或 multipart `file`，≤20M、白名单、名单外改名 `_ext`）→ R2 tmp/ + attach(status=0)，返回 aid 数组
+ *  POST   /api/attachments                  上传（base64 `data` 或 multipart `file`，≤20M、白名单、名单外改名 `_ext`）→ R2 attach/YYYYmm + attach(status=0)，返回 aid 数组
  *  DELETE /api/attachments/:aid             临时件按 uid+status=0 校验；正式件本人或版主 allowdelete
  *  GET    /api/attachments/:aid/preview     内联预览（pending 仅本人；入库附件免扣但付费附件/付费主题附件需购买）
  *  GET    /api/attachments/:aid/download    allowdown 校验 + downloads+1 + 原名 disposition
@@ -22,16 +22,17 @@ import { decodeBase64, intParam, type ReadEnv } from '../shared';
 import { t0, type ApiT } from '../../core/i18n';
 import {
   ATTACH_MAX_BYTES,
+  ATTACH_MEDIUM_MAX_BYTES,
   ATTACH_THUMB_MAX_BYTES,
   attachKey,
   attachObjectKeys,
   fileExt,
   filesBucket,
   isWebp,
+  mediumKey,
   mimeFor,
   storageExt,
   thumbKey,
-  tmpKey,
   ymDir,
   attachType,
 } from './core';
@@ -89,6 +90,8 @@ async function createAttachment(c: Ctx): Promise<Response> {
   let bytes: Uint8Array | null = null;
   /** 列表缩略图（可选，客户端 canvas 生成）：缺失/非法一律忽略，绝不阻断上传 */
   let thumbBytes: Uint8Array | null = null;
+  /** 正文中图（可选，客户端 canvas 生成）：同上，缺失时正文回退缩略图或原图 */
+  let mediumBytes: Uint8Array | null = null;
   let isimage = 0;
   let width = 0;
   let height = 0;
@@ -105,6 +108,10 @@ async function createAttachment(c: Ctx): Promise<Response> {
     const thumb = fd.get('thumb') as unknown as { arrayBuffer?: () => Promise<ArrayBuffer> } | null;
     if (thumb && typeof thumb.arrayBuffer === 'function') {
       thumbBytes = new Uint8Array(await thumb.arrayBuffer());
+    }
+    const medium = fd.get('medium') as unknown as { arrayBuffer?: () => Promise<ArrayBuffer> } | null;
+    if (medium && typeof medium.arrayBuffer === 'function') {
+      mediumBytes = new Uint8Array(await medium.arrayBuffer());
     }
     isimage = Number(fd.get('is_image') ?? 0);
     width = Number(fd.get('width') ?? 0);
@@ -135,11 +142,17 @@ async function createAttachment(c: Ctx): Promise<Response> {
   const ext = fileExt(name, 7);
   const filetype = attachType(ext);
   const stored = storageExt(ext); // 名单外前缀 `_` 防执行
-  const key = tmpKey(v.uid, stored);
-  // 暂存桶内容统一按二进制写（预览/下载侧决定呈现），避免 tmp 对象被内容嗅探执行
+  const created = now();
+  /**
+   * 直接写最终 attach/YYYYmm 目录（status=0 暂存态仍按行管控）：关联时只翻 status/tid/pid，
+   * 不再做 tmp→attach 的 get+put+delete 三次 R2 往返（每张图省 3 个子请求，防免费层 50 子请求
+   * 上限在发帖/编辑尾部被打爆导致「主题已落库却报错」→ 重试重复发帖 / 编辑保存失败 / 裂图）。
+   * 未关联的 status=0 行仍由 attachGc（删对象 + 删行）与后台 R2 维护兜底清理。
+   */
+  const key = attachKey(ymDir(created), stored);
+  // 暂存桶内容统一按二进制写（预览/下载侧决定呈现），避免对象被内容嗅探执行
   await filesBucket(c.env).put(key, bytes, { httpMetadata: { contentType: 'application/octet-stream' } });
 
-  const created = now();
   // 付费附件价格（T5-2，§15.1）：credits 已在上方归一为非负整数（0=免费）
   const row = await core.db
     .prepare<{ aid: number }>(
@@ -149,7 +162,11 @@ async function createAttachment(c: Ctx): Promise<Response> {
     .bind(v.uid, bytes.length, width, height, key, name, filetype, created, isimage, creditsPrice)
     .first<{ aid: number }>();
   const aid = Number(row?.aid ?? 0);
-  if (!aid) throw new AppError(Code.SYSTEM_ERROR, t('attach.writeFailed'));
+  if (!aid) {
+    // 行写失败：回收刚落的对象，避免留下无主对象
+    await filesBucket(c.env).delete(key).catch(() => undefined);
+    throw new AppError(Code.SYSTEM_ERROR, t('attach.writeFailed'));
+  }
 
   /* 缩略图落盘（仅图片）：体积/魔数任一不符就丢弃——它是纯优化，失败了预览自动回退原图。
      key 用 aid 而非派生自 filename，故无需在 associateAttachments 里跟着移动。 */
@@ -158,6 +175,13 @@ async function createAttachment(c: Ctx): Promise<Response> {
       await filesBucket(c.env).put(thumbKey(aid), thumbBytes, { httpMetadata: { contentType: 'image/webp' } });
     } catch {
       /* 忽略：无缩略图时前置回退原图 */
+    }
+  }
+  if (mediumBytes && isimage > 0 && mediumBytes.length <= ATTACH_MEDIUM_MAX_BYTES && isWebp(mediumBytes)) {
+    try {
+      await filesBucket(c.env).put(mediumKey(aid), mediumBytes, { httpMetadata: { contentType: 'image/webp' } });
+    } catch {
+      /* 忽略：无中图时正文回退缩略图/原图 */
     }
   }
 
@@ -211,12 +235,25 @@ async function deleteAttachment(c: Ctx): Promise<Response> {
   return ok(c, t('common.deleted'), { data: { aid } });
 }
 
-/** 桶对象 → Response 字节 */
-async function bucketBytes(c: Ctx, key: string): Promise<Uint8Array | null> {
+/**
+ * 桶对象 → 可直出 Response 的流式载荷（不把整个附件读入 Worker 内存）。
+ * 原实现把 20MB 上限的附件整块 `arrayBuffer()` 进内存再交给 Response：
+ * 多图/大附件并发时内存与耗时都被放大，且 TTFB 要等整块读完。R2 的 body 本身是流，
+ * 直接交给 Response 流式下发；`size` 存在时用于 content-length（缺失也不影响协议）。
+ */
+async function bucketPayload(
+  c: Ctx,
+  key: string,
+): Promise<{ body: BodyInit; size?: number } | null> {
   const obj = await filesBucket(c.env).get(key);
   if (!obj || obj.body == null) return null;
-  if (obj.body instanceof Uint8Array) return obj.body;
-  return new Uint8Array(await new Response(obj.body as BodyInit).arrayBuffer());
+  const size =
+    typeof obj.size === 'number'
+      ? obj.size
+      : obj.body instanceof Uint8Array
+        ? obj.body.byteLength
+        : undefined;
+  return { body: obj.body as BodyInit, ...(size !== undefined ? { size } : {}) };
 }
 
 /** 附件所属主题的最小上下文（付费主题未购拦截用） */
@@ -335,23 +372,59 @@ async function previewAttachment(c: Ctx): Promise<Response> {
        - 游客视角不可读/不可下：组内可见的私密版块图片同样不能落 CDN / 边缘。 */
     gated = price > 0 || Number(th.content_buy ?? 0) > 0 || Number(th.ok) !== 1 || !guestReadable;
   }
-  /* `?t=1` = 列表缩略图：命中返回 400px WebP，缺失自动回退原图（存量附件零影响）。
-     权限判定在上方已全部走完——读哪个对象都不改变可见性，故复用同一套闸门。 */
-  const thumb = c.req.query('t') === '1' ? await bucketBytes(c, thumbKey(aid)) : null;
-  const data = thumb ?? (await bucketBytes(c, a.filename));
-  if (!data) throw new AppError(Code.NOT_FOUND, t('attach.fileNotFound'));
-  const ct = thumb
+  /**
+   * 派生图分级（权限判定在上方已全部走完——读哪个对象都不改变可见性，故复用同一套闸门）：
+   *  - `?t=1`：列表缩略图（400px WebP），缺失默认回退原图；`&nb=1` 时缺失直接 404
+   *    （列表卡片用它触发 onError 占位图，避免把 500KB 原图塞进 100px 格子）；
+   *  - `?t=2`：正文图（优先 960px 中图 → 回退缩略图 → 回退原图；存量只有缩略图的帖子
+   *    自动用 400px WebP，历史无缩略图的老附件保持原图，行为只增不减）；
+   *  - 不带 `t`：原图（点击查看大图/下载派生源）。
+   */
+  const tier = c.req.query('t');
+  const noFallback = c.req.query('nb') === '1';
+  let payload: { body: BodyInit; size?: number } | null = null;
+  let variant: 'orig' | 'thumb' | 'medium' = 'orig';
+  if (tier === '2') {
+    const med = await bucketPayload(c, mediumKey(aid));
+    if (med) {
+      payload = med;
+      variant = 'medium';
+    } else {
+      const t1 = await bucketPayload(c, thumbKey(aid));
+      if (t1) {
+        payload = t1;
+        variant = 'thumb';
+      }
+    }
+  } else if (tier === '1') {
+    const t1 = await bucketPayload(c, thumbKey(aid));
+    if (t1) {
+      payload = t1;
+      variant = 'thumb';
+    } else if (noFallback) {
+      return new Response('Not Found', {
+        status: 404,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+  }
+  if (!payload) payload = await bucketPayload(c, a.filename);
+  if (!payload) throw new AppError(Code.NOT_FOUND, t('attach.fileNotFound'));
+  const derived = variant !== 'orig';
+  const ct = derived
     ? 'image/webp'
     : Number(a.isimage) > 0
       ? mimeFor(fileExt(a.filename))
       : 'application/octet-stream';
-  return new Response(data, {
+  return new Response(payload.body, {
     headers: {
       'content-type': ct,
-      // 缩略图是转码后的 WebP，沿用原文件名会让「另存为」得到名不副实的扩展名
-      'content-disposition': disposition('inline', thumb ? `aid-${aid}.webp` : a.orgfilename || `aid-${aid}`),
-      // 受限期件的响应不得进公共缓存（否则未购者可经边缘/浏览器缓存取到）
-      'cache-control': Number(a.status) === 1 && !gated ? 'public, max-age=86400' : 'private, no-store',
+      ...(payload.size !== undefined ? { 'content-length': String(payload.size) } : {}),
+      // 派生图是转码后的 WebP，沿用原文件名会让「另存为」得到名不副实的扩展名
+      'content-disposition': disposition('inline', derived ? `aid-${aid}.webp` : a.orgfilename || `aid-${aid}`),
+      // 受限期件的响应不得进公共缓存（否则未购者可经边缘/浏览器缓存取到）；
+      // 公开附件按 aid 不可变（无覆盖写入口），长缓存 + immutable 避免回访反复重取
+      'cache-control': Number(a.status) === 1 && !gated ? 'public, max-age=31536000, immutable' : 'private, no-store',
     },
   });
 }
@@ -371,8 +444,8 @@ async function downloadAttachment(c: Ctx): Promise<Response> {
   const { v, grouplist, exempt } = await attachVisibilityGate(core, c, a, th, t);
 
   // 先取 R2 对象再扣费：对象缺失/读取失败时不得已经扣了积分（否则重试还会再扣一次）。
-  const data = await bucketBytes(c, a.filename);
-  if (!data) throw new AppError(Code.NOT_FOUND, t('attach.fileNotFound'));
+  const payload = await bucketPayload(c, a.filename);
+  if (!payload) throw new AppError(Code.NOT_FOUND, t('attach.fileNotFound'));
 
   // 付费墙（T5-2，§15.1）：attach.credits>0 需先扣积分入账；上传者/管理员/（可配）版主/VIP 免扣，已购用户放行。
   // downloads 计数与放行严格一致：扣减失败（积分不足）→ 拒服、计数不增。
@@ -452,11 +525,11 @@ async function downloadAttachment(c: Ctx): Promise<Response> {
   if (ex?.waitUntil) ex.waitUntil(p);
   else await p;
 
-  return new Response(data, {
+  return new Response(payload.body, {
     headers: {
       'content-type': 'application/octet-stream',
       'content-disposition': disposition('attachment', a.orgfilename || `aid-${aid}`),
-      'content-length': String(data.length),
+      ...(payload.size !== undefined ? { 'content-length': String(payload.size) } : {}),
       // 每次下载都要扣分/计数，不能允许浏览器或边缘缓存 24h 复用（否则重复下载不扣分）
       'cache-control': 'private, no-store',
     },
@@ -476,12 +549,15 @@ async function filesProxy(c: Ctx): Promise<Response> {
   const obj = await filesBucket(c.env).get(rel);
   if (!obj || obj.body == null) return c.text('Not Found', 404, { 'content-type': 'text/plain; charset=utf-8' });
   const ct = obj.httpMetadata?.contentType ?? mimeFor(fileExt(rel));
-  // 头像长缓存；其余二进制短缓存（同名不可变由 R2 key 随机段保证；
-  // forum/ 图标 key 固定会被覆盖重传，immutable 仅对带 ?v= 版本号的 icon_url 安全，直链统一按日失效）
-  const immutable = /^avatar\//.test(rel) && (ct.startsWith('image/') || ct === 'application/octet-stream');
+  // 头像长缓存；其二进制短缓存（同名不可变由 R2 key 随机段保证；
+  // forum/site 图标 key 固定会被覆盖重传，只有带 ?v= 版本号的 icon_url / favicon_url 才可 immutable）
+  const isImg = ct.startsWith('image/') || ct === 'application/octet-stream';
+  const versioned = new URL(c.req.url).searchParams.has('v');
+  const immutable = isImg && (/^avatar\//.test(rel) || (versioned && /^(?:forum|site)\//.test(rel)));
   return new Response(obj.body as BodyInit, {
     headers: {
       'content-type': ct,
+      ...(typeof obj.size === 'number' ? { 'content-length': String(obj.size) } : {}),
       'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=86400',
     },
   });
@@ -499,8 +575,10 @@ interface AssocArgs {
 
 /**
  * 关联待上传附件到帖子（§9.3 无 message 串替换）：
- * 仅处理【本 uid + status=0 + 命中 aid】的行；tmp→attach/YYYYmm 移动、status=1、images/files 计数回写（首帖并回写 thread）。
- * R2 I/O 不计 CPU；无匹配则整体跳过（零额外查询）。
+ * 仅处理【本 uid + status=0 + 命中 aid】的行：status=1、tid/pid 回写、images/files 计数（首帖并回写 thread）。
+ * 新上传件在 POST /api/attachments 时已直接写最终 attach/YYYYmm 目录，本函数**零 R2 读取/搬运**；
+ * 仅兼容存量 tmp/ 行：批量移动（多件一次批删旧 key，R2 批量删除计 1 个子请求）。
+ * 任一附件对象缺失/搬运失败只跳过该件（保留 status=0 交 GC），绝不把已提交的发帖/编辑打成 500。
  */
 export async function associateAttachments(a: AssocArgs): Promise<void> {
   const aids = a.aids.filter((x) => Number.isFinite(x) && x > 0);
@@ -517,22 +595,32 @@ export async function associateAttachments(a: AssocArgs): Promise<void> {
   const bucket = filesBucket(a.env);
   const ym = ymDir(now());
   const stmts: Stmt[] = [];
+  const legacyDeletes: string[] = [];
   let images = 0;
   let files = 0;
   for (const r of rows.results) {
     const oldKey = String(r.filename);
-    const stored = fileExt(oldKey); // 含 `_ext` 名单外形态一并保留
-    const newKey = attachKey(ym, stored);
-    const obj = await bucket.get(oldKey);
-    if (!obj || obj.body == null) {
-      // R2 对象缺失（GC 提前回收/写入延迟/抖动）：不能把 newKey 写成 status=1 的正式行，
-      // 否则该附件永久 404 且再无回收/修复路径。保留 status=0 交由 GC 处理，也不计 images/files。
-      // 正文里的 <img> 此时只剩一个空壳地址（裂图），所以必须留痕：否则线上只会看到「图没了」却说不出原因。
-      console.warn(`[attach:associate] ${t0('attach.logTmpMissing', { aid: r.aid, key: oldKey })}`);
-      continue;
+    let newKey = oldKey;
+    if (oldKey.startsWith('tmp/')) {
+      // 存量暂存件：移动到最终 attach/YYYYmm 目录（新上传件已在最终目录，直接跳过 R2）
+      const stored = fileExt(oldKey); // 含 `_ext` 名单外形态一并保留
+      newKey = attachKey(ym, stored);
+      try {
+        const obj = await bucket.get(oldKey);
+        if (!obj || obj.body == null) {
+          // R2 对象缺失（GC 提前回收/写入延迟/抖动）：不能把 newKey 写成 status=1 的正式行，
+          // 否则该附件永久 404 且再无回收/修复路径。保留 status=0 交由 GC 处理，也不计 images/files。
+          // 正文里的 <img> 此时只剩一个空壳地址（裂图），所以必须留痕：否则线上只会看到「图没了」却说不出原因。
+          console.warn(`[attach:associate] ${t0('attach.logTmpMissing', { aid: r.aid, key: oldKey })}`);
+          continue;
+        }
+        await bucket.put(newKey, obj.body as ArrayBufferView, { httpMetadata: { contentType: 'application/octet-stream' } });
+        legacyDeletes.push(oldKey);
+      } catch (err) {
+        console.warn(`[attach:associate] move failed aid=${r.aid} key=${oldKey}:`, err instanceof Error ? err.message : err);
+        continue;
+      }
     }
-    await bucket.put(newKey, obj.body as ArrayBufferView, { httpMetadata: { contentType: 'application/octet-stream' } });
-    await bucket.delete(oldKey);
     if (Number(r.isimage) > 0) images++;
     else files++;
     stmts.push(
@@ -548,6 +636,10 @@ export async function associateAttachments(a: AssocArgs): Promise<void> {
     stmts.push(a.db.prepare('UPDATE bbs_thread SET images = images + ?, files = files + ? WHERE tid = ?').bind(images, files, a.tid) as unknown as Stmt);
   }
   await a.db.batch(stmts);
+  if (legacyDeletes.length) {
+    // 批量删旧 key（R2 数组删除计 1 次子请求）；失败只留孤儿对象，由 tmp/ 生命周期规则兜底
+    await bucket.delete(legacyDeletes).catch(() => undefined);
+  }
 }
 
 export function attachRoutes(): Hono<ReadEnv> {

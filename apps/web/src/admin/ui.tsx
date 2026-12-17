@@ -400,15 +400,15 @@ export function Alert({ tone, children }: { tone: 'ok' | 'warn'; children: React
 }
 
 /**
- * 错误展示：守卫失败是 code NO_PERMISSION（HTTP 403，Cookie 过期/降组/改密吊销），
- * 这种情况就地唤起**后台登录弹窗**（AdminLoginModal，admin_at 与前台会话是两枚 Cookie，前台仍登录着），
- * 重验成功后失效全量查询、本页自动恢复；其它错误只显示服务端 message。
+ * 错误展示：守卫失败是 HTTP 403 + code NO_PERMISSION（admin_at 过期/降组/改密吊销）——
+ * 这种情况 api 层已把后台切到强制重验态（loginModal.reauth，AdminLayout 整屏只挂登录弹窗），
+ * 这里保留一个就地唤起弹窗的兜底入口；admin 模块的业务错误是 HTTP 200 + code，只显示服务端 message。
  */
 export function ErrorState({ error }: { error: unknown }) {
   const t = useAdminT();
   const showLogin = useAdminLoginModal((s) => s.show);
   if (!error) return null;
-  if (error instanceof ApiError && error.code === Code.NO_PERMISSION) {
+  if (error instanceof ApiError && error.status === 403 && error.code === Code.NO_PERMISSION) {
     return (
       <div className={cx(cardCls, 'flex flex-col')}>
         <div className={cx(cardBodyCls, 'text-center')}>

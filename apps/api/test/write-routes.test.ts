@@ -160,8 +160,9 @@ describe('内容写接口集成（T2-6 DoD）', () => {
     );
     expect((await jsonOf(res)).code).toBe(Code.OK);
     const ins = r.calls.find((c) => /INSERT INTO bbs_thread/.test(c.sql));
-    // INSERT 末位即 lang 列
-    expect(ins?.params.at(-1)).toBe('ja');
+    // INSERT 列序：... lang, client_token → lang 为倒数第二列
+    expect(ins?.params.at(-2)).toBe('ja');
+    expect(ins?.params.at(-1)).toBe('');
   });
 
   it('POST 主题：子版块未绑定 → 继承父版块语言（0024 继承）', async () => {
@@ -176,7 +177,7 @@ describe('内容写接口集成（T2-6 DoD）', () => {
     );
     expect((await jsonOf(res)).code).toBe(Code.OK);
     const ins = r.calls.find((c) => /INSERT INTO bbs_thread/.test(c.sql));
-    expect(ins?.params.at(-1)).toBe('ja');
+    expect(ins?.params.at(-2)).toBe('ja');
   });
 
   it('POST 主题：子版块哨兵 none → 解除继承，按用户选择落库', async () => {
@@ -191,7 +192,55 @@ describe('内容写接口集成（T2-6 DoD）', () => {
     );
     expect((await jsonOf(res)).code).toBe(Code.OK);
     const ins = r.calls.find((c) => /INSERT INTO bbs_thread/.test(c.sql));
-    expect(ins?.params.at(-1)).toBe('en');
+    expect(ins?.params.at(-2)).toBe('en');
+  });
+
+  it('POST 主题：clientToken 命中既有主题 → 回放原 tid/pid，不重复落库', async () => {
+    const rules = baseRules();
+    rules.unshift({
+      test: /SELECT tid, ok, firstpid AS pid FROM bbs_thread WHERE uid = \? AND client_token = \?/,
+      first: { tid: 777, pid: 888, ok: 1 },
+    });
+    const r = makeEnv(rules);
+    const res = await app.request(
+      '/api/threads',
+      { method: 'POST', headers: authed(r), body: JSON.stringify({ fid: 1, subject: '新标题', message: '<p>正文</p>', doctype: 0, clientToken: 'tok_abcdefgh1234' }) },
+      r.env as never,
+    );
+    const body = await jsonOf(res);
+    expect(body.code).toBe(Code.OK);
+    expect(body.data).toEqual({ tid: 777, pid: 888 });
+    const sqls = r.calls.map((c) => c.sql).join('\n');
+    expect(sqls).not.toMatch(/INSERT INTO bbs_post/);
+    expect(sqls).not.toMatch(/INSERT INTO bbs_thread/);
+  });
+
+  it('POST 主题：并发落库撞幂等唯一约束 → 回滚孤儿首帖并回放已建主题', async () => {
+    const rules = baseRules();
+    let lookups = 0;
+    rules.unshift(
+      // 首次预查无结果（另一请求仍在写）；冲突后的回查命中它已落库的主题
+      {
+        test: /SELECT tid, ok, firstpid AS pid FROM bbs_thread WHERE uid = \? AND client_token = \?/,
+        first: () => (++lookups === 1 ? null : { tid: 901, pid: 902, ok: 1 }),
+      },
+      { test: /INSERT INTO bbs_thread/, throws: 'UNIQUE constraint failed: bbs_thread.uid, bbs_thread.client_token' },
+    );
+    const r = makeEnv(rules);
+    const res = await app.request(
+      '/api/threads',
+      { method: 'POST', headers: authed(r), body: JSON.stringify({ fid: 1, subject: '新标题', message: '<p>正文</p>', doctype: 0, clientToken: 'tok_concurrent_99' }) },
+      r.env as never,
+    );
+    const body = await jsonOf(res);
+    expect(body.code).toBe(Code.OK);
+    expect(body.data).toEqual({ tid: 901, pid: 902 });
+    // 孤儿首帖被回滚
+    const del = r.calls.find((c) => /DELETE FROM bbs_post WHERE pid = \?/.test(c.sql));
+    expect(del?.params[0]).toBe(100);
+    // 带幂等键落库
+    const ins = r.calls.find((c) => /INSERT INTO bbs_thread/.test(c.sql));
+    expect(ins?.params.at(-1)).toBe('tok_concurrent_99');
   });
 
   it('POST 主题：subject 超长 / 空正文 → 校验错误', async () => {

@@ -326,6 +326,41 @@ describe('只读接口集成（T1-4 DoD）', () => {
     expect(d.list).toEqual([{ fid: 1, briefI18n: { 'zh-cn': '中文简介', 'en-us': 'EN brief' } }]);
   });
 
+  it('GET /api/forums/briefs?lang=zh-cn：单语言精简下发，私密/无译文版块不下发', async () => {
+    const rules = baseRules({
+      forum: [
+        { ...FORUM_OPEN, brief_i18n: '{"zh-cn":"中文简介","en-us":"EN brief"}' },
+        { ...FORUM_OPEN, fid: 2, name: '无中文', brief_i18n: '{"en-us":"EN only"}' },
+        { ...FORUM_OPEN, fid: 3, name: '私密版块', accesson: 1, brief_i18n: '{"zh-cn":"私密简介"}' },
+      ],
+    });
+    const { env } = envFor(rules);
+    const body = await json(await app.request('/api/forums/briefs?lang=zh-cn', {}, env as never));
+    expect(body.code).toBe(Code.OK);
+    expect((body.data as { list: { fid: number; brief: string }[] }).list).toEqual([
+      { fid: 1, brief: '中文简介' },
+    ]);
+  });
+
+  it('GET /api/bootstrap：setting 不输出 snake_case 重复键，forumlist 不再下发 SEO 单值', async () => {
+    const rules = baseRules({
+      forum: [{ ...FORUM_OPEN, seo_title: 'SEO 标题', seo_keywords: 'SEO 关键词' }],
+    });
+    const { env } = envFor(rules);
+    const body = await json(await app.request('/api/bootstrap', {}, env as never));
+    const d = body.data as {
+      setting: Record<string, unknown>;
+      forumlist: Record<string, unknown>[];
+    };
+    expect(d.setting.lang).toBe('zh-cn');
+    expect(d.setting.updateViewsOn).toBe(true);
+    expect('update_views_on' in d.setting).toBe(false);
+    expect('forum_orderby' in d.setting).toBe(false);
+    expect('upload_max_size' in d.setting).toBe(false);
+    expect('seoTitle' in d.forumlist[0]!).toBe(false);
+    expect('seoKeywords' in d.forumlist[0]!).toBe(false);
+  });
+
   it('GET /api/bootstrap：顺带下发首页公告与在线人数（省掉两个独立请求）', async () => {
     const { env } = envFor(baseRules());
     const body = await json(await app.request('/api/bootstrap', {}, env as never));

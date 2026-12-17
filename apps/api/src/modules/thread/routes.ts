@@ -9,7 +9,7 @@
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { Code, PageSize, normalizeContentLang, normForumNameI18n, normNameI18n, type AttachItem, type FavoriterItem, type PostItem, type PostReplyItem, type SearchUserHit, type ThreadListItem, type ThreadDetail } from '@freeidx/shared';
+import { AVAILABLE_LOCALES, Code, PageSize, normalizeContentLang, normForumNameI18n, normNameI18n, type AttachItem, type FavoriterItem, type PostItem, type PostReplyItem, type SearchUserHit, type ThreadListItem, type ThreadDetail } from '@freeidx/shared';
 import { AppError, ok } from '../../middleware/envelope';
 import type { D1b, Stmt } from '../../core/db';
 import type { Cache } from '../../core/cache';
@@ -436,6 +436,17 @@ export function threadRoutes(): Hono<ReadEnv> {
       loadViewer(cache, db, c),
     ]);
     const visible = forumListAccessFilter(forumlist, viewer.gid, grouplist);
+    /* 单语言模式：发现页按当前界面语言请求 ?lang=xx，只下发该语言简介（线上实测全量 10 语言
+       39.4KB raw / 15.7KB gzip，单语言仅 ~3KB raw / ~1.5KB gzip）；切语言时按新 lang 再取一次。
+       不带 lang 保留旧的全量 briefI18n 形态（外部调用方/旧缓存兼容）。 */
+    const langParam = (c.req.query('lang') ?? '').trim().toLowerCase();
+    const lang = AVAILABLE_LOCALES.includes(langParam) ? langParam : '';
+    if (lang) {
+      const list = Object.values(visible)
+        .map((f) => ({ fid: f.fid, brief: normNameI18n(f.brief_i18n)[lang] ?? '' }))
+        .filter((x) => x.brief);
+      return ok(c, 'ok', { data: { list } });
+    }
     const list = Object.values(visible)
       .map((f) => ({ fid: f.fid, briefI18n: normNameI18n(f.brief_i18n) }))
       .filter((f) => Object.keys(f.briefI18n).length > 0);
@@ -582,20 +593,27 @@ export function threadRoutes(): Hono<ReadEnv> {
     /**
      * 读路径批量化（§6.4「聚合接口一律 DB.batch」）：原实现是 8 轮**串行** D1 往返
      * （thread → like/fav → posts → post_like → 首帖正文 → paylist → attach → quoted → users → 上下篇），
-     * 冷路径实测 0.6–0.8s（每轮约 50–80ms）。改成 3~4 批：
-     *   ① 主题本体 + 点赞/收藏计数（互不依赖）
-     *   ② 楼层（pids 是后续批次与 IN 列表的输入，无法再合并）
-     *   ③ 楼层点赞 + 附件 + 引用 + 上下篇 + 本页作者 + 首帖正文（能合并的都进来）
-     *   ④ 仅当引用作者不在本页作者里、或付费帖需要查购买记录时才发
+     * 冷路径实测 0.6–0.8s（每轮约 50–80ms）。现在合并为 2~3 批（楼层分页并入批 ①）：
+     *   ① 主题本体 + 点赞/收藏计数 + 点赞/收藏态 + **楼层分页**（互不依赖，楼层 SQL 只依赖 tid/访问者）
+     *   ② 楼层点赞 + 附件 + 引用 + 上下篇 + 本页作者 + 首帖正文（能合并的都进来）
+     *   ③ 仅当引用作者不在本页作者里、或付费帖需要查购买记录时才发
      * 权限口径、ok 下推、付费墙判定与改动前逐条一致（见各处注释）。
-     * `D1b.batch()` 计 1 次子请求（`test/db.budget.test.ts` 有断言），因此子请求数从 ~8 降到 ~4。
+     * `D1b.batch()` 计 1 次子请求（`test/db.budget.test.ts` 有断言），因此子请求数再降 1 且少一轮往返。
      */
     const rowsAt = (rs: { results?: unknown[] }[], i: number): Array<Record<string, unknown>> =>
       (rs[i]?.results ?? []) as Array<Record<string, unknown>>;
     const rowAt = (rs: { results?: unknown[] }[], i: number): Record<string, unknown> | null =>
       ((rs[i]?.results ?? [])[0] as Record<string, unknown> | undefined) ?? null;
 
-    /* 批 ①：主题本体 + 点赞/收藏计数（A4/A5：bbs_like/bbs_favorite 实时 COUNT，按 tid 走索引） */
+    // 审核可见性需要在下推楼层 SQL 之前确定（ok 条件下推，避免分页空洞）
+    const seeCheck = hasSeeCheck(grouplist[viewer.gid]);
+    const off = shallowOffset(page, size);
+    // ok 可见性下推：OFFSET 分页若先取后滤会错位漏楼层（本页少几条、下一页跳过被滤行）；
+    // 口径与 canSeeUnapproved 一致：审核员看非回收站，普通访问者看 ok=1 + 自己的未过审内容。
+    const postOkCond = seeCheck ? ' AND ok <> -2' : ' AND (ok = 1 OR (uid = ? AND ok <> -2))';
+    const postOkParams = seeCheck ? [] : [viewer.uid];
+
+    /* 批 ①：主题本体 + 点赞/收藏计数 + 楼层分页（A4/A5：bbs_like/bbs_favorite 实时 COUNT，按 tid 走索引） */
     const aStmts: Stmt[] = [
       db.prepare(`SELECT ${THREAD_DETAIL_COLS} FROM ${T} WHERE tid = ?`).bind(tid) as unknown as Stmt,
       db.prepare('SELECT COUNT(*) AS c FROM bbs_like WHERE tid = ?').bind(tid) as unknown as Stmt,
@@ -607,6 +625,12 @@ export function threadRoutes(): Hono<ReadEnv> {
         db.prepare('SELECT 1 AS x FROM bbs_favorite WHERE uid = ? AND tid = ?').bind(viewer.uid, tid) as unknown as Stmt,
       );
     }
+    const postsIdx = aStmts.length;
+    aStmts.push(
+      db
+        .prepare(`SELECT ${POST_PAGE_COLS} FROM ${P} WHERE tid = ?${postOkCond} ORDER BY pid ASC ${off.sql}`)
+        .bind(tid, ...postOkParams, ...off.params) as unknown as Stmt,
+    );
     const aRes = await db.batch(aStmts);
     const thread = rowAt(aRes, 0) as ThreadDetailRow | null;
     if (!thread) throw new AppError(Code.NOT_FOUND, t('common.threadNotFoundOrDeleted'));
@@ -614,7 +638,6 @@ export function threadRoutes(): Hono<ReadEnv> {
     if (!forum || !forumAccessUser(ctx, thread.fid, 'allowread'))
       throw new AppError(Code.NO_PERMISSION, t('common.groupPermDenied'));
     // 审核可见性（ok!=1 且非 see_check 组且非作者 → 拒绝访问）
-    const seeCheck = hasSeeCheck(grouplist[viewer.gid]);
     if (!canSeeUnapproved(Number(thread.ok), { seeCheck, isAuthor: Number(thread.uid) === viewer.uid })) {
       throw new AppError(
         Code.NO_PERMISSION,
@@ -632,20 +655,13 @@ export function threadRoutes(): Hono<ReadEnv> {
     const likedRow = viewer.uid > 0 ? rowAt(aRes, 3) : null;
     const favRow = viewer.uid > 0 ? rowAt(aRes, 4) : null;
 
-    const off = shallowOffset(page, size);
-    // ok 可见性下推：OFFSET 分页若先取后滤会错位漏楼层（本页少几条、下一页跳过被滤行）；
-    // 口径与 canSeeUnapproved 一致：审核员看非回收站，普通访问者看 ok=1 + 自己的未过审内容。
-    const postOkCond = seeCheck ? ' AND ok <> -2' : ' AND (ok = 1 OR (uid = ? AND ok <> -2))';
-    const postOkParams = seeCheck ? [] : [viewer.uid];
-    const postsR = await db
-      .prepare<PostRow>(`SELECT ${POST_PAGE_COLS} FROM ${P} WHERE tid = ?${postOkCond} ORDER BY pid ASC ${off.sql}`)
-      .bind(tid, ...postOkParams, ...off.params)
-      .all();
-    // 兜底二次过滤（防 SQL 与权限口径漂移）
-    const posts = postsR.results.filter((p) =>
+    // 兜底二次过滤（防 SQL 与权限口径漂移）；楼层随批 ① 一起返回
+    const posts = (rowsAt(aRes, postsIdx) as unknown as PostRow[]).filter((p) =>
       canSeeUnapproved(Number(p.ok), { seeCheck, isAuthor: Number(p.uid) === viewer.uid }),
     );
     const pids = posts.map((p) => p.pid);
+    /* 匿名主题作者卡与批 ② 并行发起（只多这一种主题；非匿名零开销） */
+    const anonAuthorPromise = isAnonymous(thread) ? loadAnonAuthor(db, grouplist, anonNameOf(thread)) : null;
 
     /* 批 ③：楼层点赞 + 附件 + 引用 + 首帖正文 + 上下篇 + 本页作者。
        全部只依赖 pids / quotePids / tid / fid，一次往返取完（原来这里是 5 轮串行）。
@@ -686,10 +702,14 @@ export function threadRoutes(): Hono<ReadEnv> {
     if (pageUids.length)
       pushC(
         'users',
-        // 主题作者（th 头部头像用）+ 本页回帖作者一次 IN，同查询带出 V 头衔与预设头像（§7 禁 N+1）
+        // 主题作者（th 头部头像用）+ 本页回帖作者一次 IN，同查询带出 V 头衔与预设头像（§7 禁 N+1）；
+        // 作者卡所需的 gid/threads/posts/最后活跃一并取回，前端不再为右侧作者卡另打一次 /api/users/:uid
+        // （后者是 1 次 Worker 请求 + 5 条 D1 语句，每看一帖白付一轮）。
         db
           .prepare(
-            `SELECT uid,username,avatar,v,avatar_auto FROM bbs_user WHERE uid IN (${pageUids.map(() => '?').join(',')})`,
+            `SELECT uid,username,avatar,v,avatar_auto,gid,threads,posts,
+                    (SELECT last_date FROM bbs_session WHERE uid = bbs_user.uid ORDER BY last_date DESC LIMIT 1) AS last_session
+             FROM bbs_user WHERE uid IN (${pageUids.map(() => '?').join(',')})`,
           )
           .bind(...pageUids),
       );
@@ -765,7 +785,10 @@ export function threadRoutes(): Hono<ReadEnv> {
     );
 
     /* 批 ④：付费帖购买记录 + 引用作者补齐（只在这两种情况下才发；常见情况这一批完全不存在） */
-    const usersMap = new Map<number, { username: string; avatar: number; uv: string; avatarAuto: string }>();
+    const usersMap = new Map<
+      number,
+      { username: string; avatar: number; uv: string; avatarAuto: string; gid: number; threads: number; posts: number; lastSession: number }
+    >();
     const addUsers = (rows: Array<Record<string, unknown>>): void => {
       for (const u of rows) {
         usersMap.set(Number(u.uid), {
@@ -773,6 +796,10 @@ export function threadRoutes(): Hono<ReadEnv> {
           avatar: Number(u.avatar ?? 0),
           uv: String(u.v ?? '0'),
           avatarAuto: avatarAutoOf(Number(u.avatar), u.avatar_auto as string | null | undefined),
+          gid: Number(u.gid ?? 0),
+          threads: Number(u.threads ?? 0),
+          posts: Number(u.posts ?? 0),
+          lastSession: Number(u.last_session ?? 0),
         });
       }
     };
@@ -884,36 +911,56 @@ export function threadRoutes(): Hono<ReadEnv> {
 
     // 浏览量异步自增（waitUntil 不占响应路径；受 update_views_on 开关控制）
     if (page === 1 && setting.updateViewsOn) {
-      // 虚拟点击：插件启用时增量 = ceil(倍数)；未启用/未配置/倍数 ≤0 按 1
-      let step = 1;
-      const extState = await loadExtensionsState(cache, db);
-      if (isEnabled(IDX_MANIFEST, extState)) {
-        const cfg = await loadExtConfig(cache, db, IDX_EXT_ID);
-        const beishu = Number(cfg.beishu);
-        if (Number.isFinite(beishu) && beishu > 0) step = Math.max(1, Math.ceil(beishu));
-      }
-      const p = db
-        .prepare(`UPDATE ${T} SET views = views + ? WHERE tid = ?`)
-        .bind(step, tid)
-        .run()
-        .catch(() => undefined); // 浏览量统计失败不影响读路径（best-effort）
+      /**
+       * 插件倍数解析（extensions 状态 + idx_view_boost 配置）也放进旁路 Promise：
+       * 此前是在返回响应之前 await 这两次读穿缓存，冷 isolate 时等于让每次帖子浏览
+       * 多等 1~2 轮 D1 往返，而浏览量本身是 best-effort 统计、晚几百毫秒写库无任何影响。
+       */
+      const work = (async () => {
+        let step = 1;
+        const extState = await loadExtensionsState(cache, db);
+        if (isEnabled(IDX_MANIFEST, extState)) {
+          const cfg = await loadExtConfig(cache, db, IDX_EXT_ID);
+          const beishu = Number(cfg.beishu);
+          if (Number.isFinite(beishu) && beishu > 0) step = Math.max(1, Math.ceil(beishu));
+        }
+        await db.prepare(`UPDATE ${T} SET views = views + ? WHERE tid = ?`).bind(step, tid).run();
+      })().catch(() => undefined); // 浏览量统计失败不影响读路径（best-effort）
       let deferred = false;
       try {
         const ex = (c as unknown as { executionCtx: { waitUntil?: (pr: Promise<unknown>) => void } }).executionCtx;
         if (ex.waitUntil) {
-          ex.waitUntil(p);
+          ex.waitUntil(work);
           deferred = true;
         }
       } catch {
-        // 非 Workers 运行环境（本地 node 测试）无 ExecutionContext，直接旁路丢弃
+        // 非 Workers 运行环境（本地 node 测试）无 ExecutionContext
       }
-      if (!deferred) void p;
+      if (!deferred) await work;
     }
 
     /* 匿名主题（0035）：作者卡资料按匿名展示名聚合（同用户名的注册用户一并归并统计），
-       与正常用户卡同构；只有 anonymous 主题才多付这 3 条只读查询，非匿名主题零开销。
+       与正常用户卡同构；只有 anonymous 主题才多付这组只读查询，非匿名主题零开销。
        真实作者 uid 不参与：匿名脱敏口径不变（uid=0），这只是「展示名」维度的公开资料。 */
-    const anonAuthor = isAnonymous(thread) ? await loadAnonAuthor(db, grouplist, anonNameOf(thread)) : undefined;
+    const anonAuthor = anonAuthorPromise ? await anonAuthorPromise : undefined;
+
+    /**
+     * 非匿名主题的作者卡资料：与匿名卡同构，随详情一次下发，前端不再为右栏作者卡另打
+     * `/api/users/:uid`（省 1 次 Worker 请求 + 5 条 D1 语句）；匿名主题不得下发（会泄露真实作者）。
+     */
+    const threadAuthorRow = usersMap.get(Number(thread.uid));
+    const authorCard = isAnonymous(thread)
+      ? undefined
+      : {
+          uid: Number(thread.uid),
+          gid: threadAuthorRow?.gid ?? 0,
+          groupName: String(grouplist[threadAuthorRow?.gid ?? 0]?.name ?? ''),
+          username: String(thread.username ?? ''),
+          threads: threadAuthorRow?.threads ?? 0,
+          posts: threadAuthorRow?.posts ?? 0,
+          online: (threadAuthorRow?.lastSession ?? 0) > now() - 900,
+          ...(threadAuthorRow && threadAuthorRow.uv !== '0' ? { v: threadAuthorRow.uv } : {}),
+        };
 
     const detail: ThreadDetail = {
       // 主题作者 V 头衔 + 预设头像随行下发（同 usersMap 一次 IN 查询的结果）
@@ -940,6 +987,8 @@ export function threadRoutes(): Hono<ReadEnv> {
       next: nextRow ? { tid: nextRow.tid, subject: nextRow.subject } : null,
       /* 匿名主题（0035）作者卡资料（同用户名归并）；非匿名主题零残留不下发 */
       ...(anonAuthor ? { anonAuthor } : {}),
+      /* 非匿名主题作者卡（与 anonAuthor 同构，互斥下发） */
+      ...(authorCard ? { author: authorCard } : {}),
     };
     return ok(c, 'ok', { data: detail });
   });

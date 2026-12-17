@@ -108,12 +108,18 @@ export const attachKey = (ym: string, ext: string): string => `attach/${ym}/${ra
 /** 缩略图体积上限：400px 长边 WebP 实测 15~35KB，留一倍余量 */
 export const ATTACH_THUMB_MAX_BYTES = 65_536;
 
-/** 缩略图 R2 key：attach/thumb/{aid}.webp */
+/** 正文中图体积上限：960px 长边 WebP 实测 30~150KB，留一倍余量 */
+export const ATTACH_MEDIUM_MAX_BYTES = 300_000;
+
+/** 缩略图 R2 key：attach/thumb/{aid}.webp（列表 100px 格 / 移动端正文图） */
 export const thumbKey = (aid: number): string => `attach/thumb/${aid}.webp`;
 
-/** 附件在 R2 上的**全部**对象（原件 + 缩略图）——删除/回收路径统一走它，避免漏删派生对象 */
+/** 正文中图 R2 key：attach/medium/{aid}.webp（桌面正文内联图，原图仅点击查看时加载） */
+export const mediumKey = (aid: number): string => `attach/medium/${aid}.webp`;
+
+/** 附件在 R2 上的**全部**对象（原件 + 缩略图 + 中图）——删除/回收路径统一走它，避免漏删派生对象 */
 export const attachObjectKeys = (aid: number, filename: string): string[] =>
-  filename ? [filename, thumbKey(aid)] : [thumbKey(aid)];
+  filename ? [filename, thumbKey(aid), mediumKey(aid)] : [thumbKey(aid), mediumKey(aid)];
 
 /** WebP 魔数校验（RIFF....WEBP）：客户端可伪造，落盘前必须验真 */
 export function isWebp(bytes: Uint8Array): boolean {
@@ -132,7 +138,13 @@ export interface FilesListPage {
 /** R2 桶访问的最小面（真实 R2Bucket 结构兼容；测试替身同形） */
 interface FilesBucket {
   put: (key: string, value: ArrayBufferView | string, options?: { httpMetadata?: { contentType?: string } }) => Promise<unknown>;
-  get: (key: string) => Promise<{ body: ReadableStream | Uint8Array | null; httpMetadata?: { contentType?: string } } | null>;
+  get: (
+    key: string,
+  ) => Promise<{
+    body: ReadableStream | Uint8Array | null;
+    size?: number;
+    httpMetadata?: { contentType?: string };
+  } | null>;
   /** 单个 key 或批量（R2 单次最多 1000 个 key，见 Workers API reference） */
   delete: (key: string | string[]) => Promise<unknown>;
   /**

@@ -11,7 +11,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { GroupId, AVAILABLE_LOCALES, NATIVE_LANG_NAMES, siteTitleOf } from '@freeidx/shared';
-import { useAuth } from '../../store/auth';
+import { shellNavItems, useAuth } from '../../store/auth';
 import { useAuthModal } from '../../store/authModal';
 import { AuthModal } from '../../components/AuthModal';
 import {
@@ -508,11 +508,14 @@ export function Layout({ children }: { children?: ReactNode }) {
      故按来源引用记忆化；原 topForums 用 filter + some 为 O(版块数²)，改为 Set 查找 O(n)。 */
   /* 「未配置」与「已配置但全部停用」必须分开：前者回退版块列表（默认导航），后者按配置渲染（可能 0 项）。
      若只看过滤后的数量，把唯一一项停用后前台会突然回退成一堆一级版块，与后台所见完全不一致。 */
-  const navConfigured = (setting?.nav?.length ?? 0) > 0;
+  /* bootstrap 未落地前用壳注入的 setting.nav 公开快照：否则 setting 为空会被当成「未配置」，
+     先拿版块快照渲染一整排版块名，bootstrap 回来才换成后台配置的自定义导航（顶栏跳变）。 */
+  const navSetting = setting ? setting.nav : shellNavItems();
+  const navConfigured = (navSetting?.length ?? 0) > 0;
   const customNav = useMemo(
     () =>
-      (setting?.nav ?? []).filter((n) => n.on && n.label && n.url).sort((a, b) => a.sort - b.sort),
-    [setting?.nav],
+      (navSetting ?? []).filter((n) => n.on && n.label && n.url).sort((a, b) => a.sort - b.sort),
+    [navSetting],
   );
   /* 二级版块：顶栏/移动二级行/抽屉宫格只显示一级版块（父不可见的子版块回退为一级，避免入口丢失） */
   const topForums = useMemo(() => {

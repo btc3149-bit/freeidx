@@ -61,7 +61,16 @@ interface CheckinResult {
 interface CheckinExt {
   enabled: boolean;
   rewards?: { exp: number; gold: number; rmb: number; vipDays: number };
+  /** 今日签到人数（公开数字，随 bootstrap 下发；游客无需再打 /api/checkin） */
+  todayCount?: number;
 }
+
+/** 游客空周态（与服务端 emptyWeek 同口径：UTC 日序，周一=0） */
+function guestTodayIndex(): number {
+  const day = Math.floor(Date.now() / 86400000);
+  return (((day + 3) % 7) + 7) % 7;
+}
+const EMPTY_WEEK = Array.from({ length: 7 }, () => false);
 
 /** 周一起算的七天标签（下标与接口 week/todayIndex 对齐） */
 const WEEKDAY_KEYS = [
@@ -87,6 +96,7 @@ export function CheckinCard() {
   const t = useT();
   const qc = useQueryClient();
   const ext = useAuth((s) => s.ext);
+  const authLoaded = useAuth((s) => s.loaded);
   const me = useAuth((s) => s.me);
   const refresh = useAuth((s) => s.refresh);
   const openAuth = useAuthModal((s) => s.openAuth);
@@ -95,33 +105,38 @@ export function CheckinCard() {
   const [flash, setFlash] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   const hint = checkinEnabledHint();
+  /** bootstrap 已回来且 ext 里没有 checkin = 插件确认停用 */
+  const knownOff = authLoaded && !cfg;
   const q = useQuery({
     queryKey: ['checkin'],
     queryFn: () => apiGet<CheckinStatus>('/api/checkin'),
-    /* bootstrap 已回来 → 以它为准；尚未回来 → 用本地记忆先行判断（见 checkinEnabledHint） */
-    enabled: cfg ? cfg.enabled === true : hint !== false,
+    /* 游客：bootstrap ext 已带 enabled/rewards/todayCount，周格为空态（仅今天高亮），
+       完全不需要个人态接口 → 不发请求；只有登录用户才拉今日已签/累计天数/本周标记。
+       bootstrap 未回来时（cfg 缺省）用本地记忆先行判断（见 checkinEnabledHint）。 */
+    enabled: Boolean(me) && !knownOff && (cfg ? cfg.enabled === true : hint !== false),
     staleTime: 30_000,
   });
 
   /** 记录插件启用状态，供下次首帧提前判断（停用站点从此不再请求） */
   useEffect(() => {
-    if (!q.data) return;
+    const on = q.data ? q.data.enabled : cfg ? cfg.enabled : null;
+    if (on === null) return;
     try {
-      localStorage.setItem(CHECKIN_HINT_KEY, q.data.enabled ? '1' : '0');
+      localStorage.setItem(CHECKIN_HINT_KEY, on ? '1' : '0');
     } catch {
       /* 隐私模式下不记忆，只影响提前量 */
     }
-  }, [q.data]);
+  }, [q.data, cfg]);
 
-  /* 停用判定三档：bootstrap 明确停用 / 接口明确停用 / 上次记忆为停用且 bootstrap 未回 */
-  if (cfg ? !cfg.enabled : hint === false) return null;
+  /* 停用判定三档：bootstrap 明确停用（含加载完成但 ext 无 checkin） / 接口明确停用 / 上次记忆为停用且 bootstrap 未回 */
+  if (knownOff || (cfg ? !cfg.enabled : hint === false)) return null;
   if (q.data?.enabled === false) return null;
   const checked = q.data?.checked === true;
   const days = q.data?.days ?? 0;
-  const todayCount = q.data?.todayCount;
-  /** 本周格子（接口 UTC 周口径；未登录/未加载时为空态，仅今天高亮） */
-  const todayIndex = q.data?.todayIndex;
-  const week = q.data?.week ?? [];
+  const todayCount = q.data?.todayCount ?? cfg?.todayCount;
+  /** 本周格子（接口 UTC 周口径；游客为空白周态、仅今天高亮） */
+  const todayIndex = q.data?.todayIndex ?? (me ? undefined : guestTodayIndex());
+  const week = q.data?.week ?? (me ? [] : EMPTY_WEEK);
 
   const checkin = async () => {
     setDoing(true);

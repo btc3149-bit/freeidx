@@ -13,10 +13,11 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { toVideoEmbed } from '@freeidx/shared';
 import { deleteAttachment, uploadAttachment } from '../lib/api';
 import { apiErrorMessage } from '../lib/errors';
-import { fileToWebpThumb } from '../lib/image';
+import { fileToImageDerivatives } from '../lib/image';
 import { useT } from '../lib/i18n';
 import { Turnstile, turnstileDisabled } from './Turnstile';
 import { VideoEmbed } from './VideoEmbed';
+import { Icon } from './icons';
 import { Button } from './ui';
 
 export interface ComposerChange {
@@ -163,22 +164,6 @@ function dropImagesBySrc(editor: Editor, src: string): void {
     .run();
 }
 
-function readDims(file: File): Promise<{ w: number; h: number }> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve({ w: img.naturalWidth, h: img.naturalHeight });
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve({ w: 0, h: 0 });
-    };
-    img.src = url;
-  });
-}
-
 /* 工具栏按钮：无边框扁平灰字，hover 变蓝，激活态蓝底浅蓝胶囊 */
 const btn =
   'rounded-[4px] px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-brand disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring/30';
@@ -217,8 +202,15 @@ export function Composer(props: ComposerProps) {
   const pasteImagesRef = useRef<(files: File[]) => void>(() => undefined);
 
   const emit = (editor: Editor | null, list: UploadItem[]) => {
+    // 已销毁的编辑器（StrictMode 双挂载/切换编辑对象时的旧实例）读取 state 会抛 null.cached，
+    // 抛错还会把提交/上传链路一起打断——统一按空内容跳过。
+    if (editor && editor.isDestroyed) return;
     onChangeRef.current?.({ html: editor ? editor.getHTML() : '', attachAids: list.map((a) => a.aid) });
   };
+
+  /** 提交防重入锁：双击 / 连续点击在 React 重渲染禁用按钮之前就会再次进入 submit，
+   *  同步置锁挡住第二次调用，否则同一份表单会并发发出两次发帖/编辑请求。 */
+  const submittingRef = useRef(false);
 
   /** 防重入：本函数的替换/删除会触发 onUpdate，不能让它自己再调一遍 */
   const fixingLocalRef = useRef(false);
@@ -233,12 +225,14 @@ export function Composer(props: ComposerProps) {
    */
   const fixLocalImages = async (ed: Editor) => {
     if (fixingLocalRef.current) return;
+    if (!ed || ed.isDestroyed) return;
     if (!HAS_LOCAL_SRC.test(ed.getHTML())) return;
     fixingLocalRef.current = true;
     // 转存期间禁掉提交：否则正文还带着 blob: 就能发出去（结果又是裂图）
     setUploading(true);
     try {
       for (let guard = 0; guard < 20; guard++) {
+        if (ed.isDestroyed) break;
         const hit = findLocalImage(ed);
         if (!hit) break;
         const file = await localImageFile(hit.src);
@@ -248,8 +242,9 @@ export function Composer(props: ComposerProps) {
           continue;
         }
         try {
-          const [{ w, h }, thumb] = await Promise.all([readDims(file), fileToWebpThumb(file)]);
-          const r = await uploadAttachment(file, { isImage: true, width: w, height: h, thumb });
+          const { w, h, thumb, medium } = await fileToImageDerivatives(file);
+          const r = await uploadAttachment(file, { isImage: true, width: w, height: h, thumb, medium });
+          if (ed.isDestroyed) break;
           ed.chain()
             .command(({ tr, state }) => {
               const node = state.doc.nodeAt(hit.pos);
@@ -265,7 +260,7 @@ export function Composer(props: ComposerProps) {
         } catch (e) {
           // 上传失败：图片仍是本地地址，继续留着只会裂图
           setError(apiErrorMessage(e, t('image_upload_failed')));
-          dropImageNode(ed, hit.pos);
+          if (!ed.isDestroyed) dropImageNode(ed, hit.pos);
         }
       }
     } finally {
@@ -317,7 +312,7 @@ export function Composer(props: ComposerProps) {
   });
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     if (initialHtml !== appliedHtmlRef.current) {
       appliedHtmlRef.current = initialHtml;
       editor.commands.setContent(initialHtml, { emitUpdate: false });
@@ -357,13 +352,14 @@ export function Composer(props: ComposerProps) {
   };
 
   const onPickImage = async (file: File | undefined) => {
-    if (!file || !editor) return;
+    if (!file || !editor || editor.isDestroyed) return;
     setUploading(true);
     setError('');
     try {
-      /* 尺寸与缩略图并行算：缩略图失败返回 null，上传照常（列表回退原图） */
-      const [{ w, h }, thumb] = await Promise.all([readDims(file), fileToWebpThumb(file)]);
-      const r = await uploadAttachment(file, { isImage: true, width: w, height: h, thumb });
+      /* 一次解码同时生成尺寸与缩略图/中图：派生图失败返回 null，上传照常（回退链兜底） */
+      const { w, h, thumb, medium } = await fileToImageDerivatives(file);
+      const r = await uploadAttachment(file, { isImage: true, width: w, height: h, thumb, medium });
+      if (editor.isDestroyed) return;
       editor.chain().focus().setImage({ src: r.url, alt: r.orgfilename }).run();
       const next = [...attachRef.current, { aid: r.aid, name: r.orgfilename, isImage: true, url: r.url }];
       attachRef.current = next;
@@ -385,7 +381,7 @@ export function Composer(props: ComposerProps) {
 
   /** 任意类型附件（§9 白名单由服务端把关，名单外自动改名 `_ext`）：仅入 attachAids，不插正文 */
   const onPickFile = async (file: File | undefined) => {
-    if (!file || !editor) return;
+    if (!file || !editor || editor.isDestroyed) return;
     setUploading(true);
     setError('');
     try {
@@ -416,7 +412,12 @@ export function Composer(props: ComposerProps) {
   };
 
   const submit = async () => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed || submittingRef.current) return;
+    // 图片仍在上传（本地图转存/附件上传）时正文还可能是临时地址，先挡住提交
+    if (uploading) {
+      setError(t('uploading_dots'));
+      return;
+    }
     const html = editor.getHTML();
     const text = html.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
     // 纯视频帖（正文只有一个播放器）也算有内容，不能被「请输入内容」拦下
@@ -431,11 +432,13 @@ export function Composer(props: ComposerProps) {
       return;
     }
     setError('');
+    submittingRef.current = true;
     try {
       await onSubmit?.({ html, attachAids: attach.map((a) => a.aid), turnstileToken: tsToken });
     } catch (e) {
       setError(apiErrorMessage(e, t('submit_failed')));
     } finally {
+      submittingRef.current = false;
       // token 一次性（官方口径：300s 过期、siteverify 校验一次即消耗）⇒ 不论成败都重挂换发
       if (turnstile) {
         setTsToken('');
@@ -535,13 +538,47 @@ export function Composer(props: ComposerProps) {
         </div>
       )}
       <EditorContent editor={editor} />
+      {/* 已上传附件条：图片给出缩略图预览（点击新窗口打开原图），文件名可读 + 独立移除按钮。
+          注意不要用 bg-muted：.theme-zh 里 --color-muted 与 --color-muted-foreground 同为 #909399，
+          bg-muted + text-muted-foreground 会变成一块纯灰方块（文字与底色同色看不见）。 */}
       {attach.length > 0 && (
-        <div className="flex flex-wrap gap-2 px-3 pb-2">
+        <div className="mx-3 mb-2 flex flex-wrap items-center gap-1.5 rounded-[6px] border border-zh-line bg-lt-aid px-2.5 py-2 text-xs">
+          <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-ink-soft">
+            <Icon name="attachment" className="size-3.5 text-lt-grey" />
+            {t('attach_list')}
+            <span className="text-lt-grey">{t('attach_count', { count: attach.length })}</span>
+          </span>
           {attach.map((a) => (
-            <span key={a.aid} className="rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
-              {a.isImage ? t('image_short') : t('file_short')} {a.name}
-              <button type="button" className="ml-1.5 text-muted-foreground transition-colors hover:text-destructive" onClick={() => removeAttach(a.aid)}>
-                ×
+            <span
+              key={a.aid}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-[6px] border border-zh-line bg-card py-1 pl-1 pr-1 text-xs text-ink transition-colors hover:border-zh-brand-2"
+            >
+              {a.isImage && a.url ? (
+                <a
+                  href={a.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block size-8 shrink-0 overflow-hidden rounded-[4px] bg-lt-aid"
+                  title={`${t('image_short')} · ${a.name}`}
+                >
+                  <img src={a.url} alt={a.name} className="size-full object-cover" loading="lazy" />
+                </a>
+              ) : (
+                <span className="grid size-8 shrink-0 place-items-center rounded-[4px] bg-lt-aid text-lt-grey" aria-hidden="true">
+                  <Icon name={a.isImage ? 'image' : 'file'} className="size-4" />
+                </span>
+              )}
+              <span className="max-w-[10rem] truncate leading-5" title={a.name}>
+                {a.name}
+              </span>
+              <button
+                type="button"
+                className="grid size-5 shrink-0 place-items-center rounded-full text-lt-grey transition-colors hover:bg-zh-row-hover hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                aria-label={`${t('delete')} ${a.name}`}
+                title={t('delete')}
+                onClick={() => removeAttach(a.aid)}
+              >
+                <Icon name="close" className="size-3" />
               </button>
             </span>
           ))}

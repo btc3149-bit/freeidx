@@ -11,6 +11,31 @@ import { fetchInsertCodes, INSERT_CODE_KEYS, type InsertCodes } from '../lib/api
 
 const EMPTY_CODES = Object.fromEntries(INSERT_CODE_KEYS.map((k) => [k, ''])) as InsertCodes;
 
+declare global {
+  interface Window {
+    /** Worker 壳页注入的八个注入位（全站同值公开配置）；null = 插件停用；缺省 = 壳未注入 */
+    __FI_INSERTS__?: Record<string, string> | null;
+  }
+}
+
+/** 读壳注入的注入码：有值（含停用 null→全空）时直接同步使用，不再发 /api/insert-codes */
+function readShellInsertCodes(): InsertCodes | null {
+  if (typeof window === 'undefined') return null;
+  const v = window.__FI_INSERTS__;
+  if (v === null) return EMPTY_CODES;
+  if (v && typeof v === 'object') {
+    const out = { ...EMPTY_CODES };
+    for (const k of INSERT_CODE_KEYS) {
+      if (typeof v[k] === 'string') out[k] = v[k];
+    }
+    return out;
+  }
+  return null;
+}
+
+/** 模块求值期只读一次（壳页内联脚本先于入口模块执行，运行期不会变化） */
+const SHELL_CODES = readShellInsertCodes();
+
 /**
  * 「首帧之后」开关：注入码是页脚/正文里的装饰性 HTML（多数站点根本没配），
  * 立即请求会让**每个页面**在首屏多一个并发请求，与 bootstrap/列表/字体抢同一条连接。
@@ -36,9 +61,10 @@ export function useInsertCodes(): InsertCodes {
     queryKey: ['insert-codes'],
     queryFn: fetchInsertCodes,
     staleTime: 10 * 60_000,
-    enabled: afterPaint,
+    /* 壳页已注入（含插件停用 null）→ 同步用注入值，零请求；壳未注入（本地 dev / 旧缓存）才回退接口 */
+    enabled: SHELL_CODES === null && afterPaint,
   });
-  return q.data ?? EMPTY_CODES;
+  return SHELL_CODES ?? q.data ?? EMPTY_CODES;
 }
 
 export function InsertCode({ html, className }: { html: string; className?: string }) {

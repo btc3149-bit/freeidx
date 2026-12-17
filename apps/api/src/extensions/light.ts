@@ -16,7 +16,12 @@
  *  hot_favorite_days / body_font_style / user_bg_switch / user_bg_num / dark_mode_switch / dark_time_1 / dark_time_2
  */
 import type { ExtSchema } from '@freeidx/shared';
-import type { ExtensionApi, ExtensionModule } from '../core/extensions/registry';
+import {
+  isEnabled,
+  loadExtensionsState,
+  type ExtensionApi,
+  type ExtensionModule,
+} from '../core/extensions/registry';
 import { loadExtConfig } from '../core/ext-store';
 import { L } from '../core/i18n';
 import type { D1b } from '../core/db';
@@ -2206,3 +2211,17 @@ export const lightPlugin: ExtensionModule = {
     });
   },
 };
+
+/**
+ * 首帧壳注入用：light 插件启用时返回与 bootstrap `ext.light` 同构的公开配置，停用返回 null。
+ *
+ * 供 Worker 的 injectShell 把「发现页入口 / 顶栏搜索 / 暗色开关 / 友链 / 底栏」等顶栏与布局配置
+ * 随 SPA 壳 HTML 一起下发；否则前端 bootstrap 到达前只能按 LIGHT_OFF 渲染，顶栏先少一排入口，
+ * 回包后才整排跳出来。只读 extensions 状态与 light 配置两个读穿缓存键（与 bootstrap 装配同源）。
+ */
+export async function loadLightPayload(cache: Cache, db: D1b): Promise<LightPayload | null> {
+  const state = await loadExtensionsState(cache, db);
+  if (!isEnabled(lightPlugin.manifest, state)) return null;
+  const config = await loadExtConfig(cache, db, LIGHT_EXT_ID);
+  return parseLightConfig(config);
+}

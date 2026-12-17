@@ -6,6 +6,7 @@ import { Hono, type Context } from 'hono';
 import { Code } from '@freeidx/shared';
 import { AppError, ok } from '../../middleware/envelope';
 import { loadViewer } from '../../core/loaders';
+import type { Stmt } from '../../core/db';
 import { intParam, totalPageOf, type ReadEnv } from '../shared';
 
 type Ctx = Context<ReadEnv>;
@@ -33,17 +34,19 @@ async function myPoints(c: Ctx): Promise<Response> {
   const page = Math.max(1, intParam(c.req.query('page'), 1));
   const offset = (page - 1) * size;
 
-  const [balanceRow, countRow, list] = await Promise.all([
-    db.prepare<{ credits: number }>('SELECT credits FROM bbs_user WHERE uid = ?').bind(v.uid).first<{ credits: number }>(),
-    db.prepare<{ c: number }>('SELECT COUNT(*) AS c FROM bbs_point_log WHERE uid = ?').bind(v.uid).first<{ c: number }>(),
+  // 余额 + 总数 + 当前页互不依赖：合并为单次 D1 batch（1 子请求 / 1 轮往返，原为 3 个并行子请求）
+  const [balanceRes, countRes, listRes] = await db.batch([
+    db.prepare('SELECT credits FROM bbs_user WHERE uid = ?').bind(v.uid) as unknown as Stmt,
+    db.prepare('SELECT COUNT(*) AS c FROM bbs_point_log WHERE uid = ?').bind(v.uid) as unknown as Stmt,
     db
-      .prepare<PointLogRow>(
+      .prepare(
         'SELECT id,change,balance,reason,biz_key,create_date FROM bbs_point_log WHERE uid = ? ORDER BY id DESC LIMIT ? OFFSET ?',
       )
-      .bind(v.uid, size, offset)
-      .all()
-      .then((r) => r.results),
+      .bind(v.uid, size, offset) as unknown as Stmt,
   ]);
+  const balanceRow = (balanceRes?.results?.[0] ?? null) as { credits: number } | null;
+  const countRow = (countRes?.results?.[0] ?? null) as { c: number } | null;
+  const list = (listRes?.results ?? []) as PointLogRow[];
 
   const total = Number(countRow?.c ?? 0);
   return ok(c, 'ok', {

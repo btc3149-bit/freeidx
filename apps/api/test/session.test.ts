@@ -4,7 +4,9 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { app } from '../src/index';
-import { l0Clear } from '../src/core/cache';
+import { Cache, l0Clear } from '../src/core/cache';
+import { D1b } from '../src/core/db';
+import { loadViewer } from '../src/core/loaders';
 import { ACCESS_TOKEN_TTL, issueAccessToken, signJwt, verifyJwt } from '../src/core/auth/jwt';
 import { issueAdminToken, readAdminToken } from '../src/core/auth/admin';
 import { ipToLong } from '../src/core/auth/session';
@@ -171,5 +173,44 @@ describe('双轨合并', () => {
     const env = { DB: fake.db, CACHE: fakeKv(), FILES: {}, SITE_URL: 'http://localhost' };
     const me = await meOf(env as never, `at=${token}`);
     expect(me).toBeNull();
+  });
+});
+
+describe('loadViewer 请求级记忆（banGuard 与写 handler 共用同一次装载）', () => {
+  function stubCtx(cookie: string) {
+    return {
+      env: { JWT_SECRET: SECRET, CACHE: fakeKv(), SITE_URL: 'http://localhost' } as never,
+      req: {
+        url: 'http://localhost/api/test',
+        header: (name: string) => (name === 'cookie' ? cookie : undefined),
+      },
+      header: () => undefined,
+      get: () => undefined,
+    };
+  }
+
+  it('同请求重复调用只查一次 bbs_session（session 轨）', async () => {
+    const fake = fakeD1Sql(rules([{ test: /SELECT uid,last_date FROM bbs_session/, first: () => ({ uid: 1, last_date: Math.floor(Date.now() / 1000) }) }]));
+    const d1 = new D1b(fake.db as never);
+    const cache = new Cache({ CACHE: fakeKv(), DB: fake.db } as never, d1);
+    const c = stubCtx('sid=abcdef');
+    const [a, b] = await Promise.all([loadViewer(cache, d1, c), loadViewer(cache, d1, c)]);
+    expect(a.uid).toBe(1);
+    expect(b).toBe(a);
+    expect(fake.calls.filter((x) => /FROM bbs_session WHERE sid/.test(x.sql))).toHaveLength(1);
+  });
+
+  it('JWT 重建 session 并发/重复调用只插入一行、只下发一次 sid', async () => {
+    const token = await issueAccessToken(SECRET, 1, USER.token_version);
+    const fake = fakeD1Sql(rules());
+    const d1 = new D1b(fake.db as never);
+    const cache = new Cache({ CACHE: fakeKv(), DB: fake.db } as never, d1);
+    let cookies = 0;
+    const c = { ...stubCtx(`at=${token}`), header: () => void cookies++ };
+    const [a, b] = await Promise.all([loadViewer(cache, d1, c), loadViewer(cache, d1, c)]);
+    expect(a.uid).toBe(1);
+    expect(b).toBe(a);
+    expect(fake.calls.filter((x) => /REPLACE INTO bbs_session/.test(x.sql))).toHaveLength(1);
+    expect(cookies).toBe(1);
   });
 });

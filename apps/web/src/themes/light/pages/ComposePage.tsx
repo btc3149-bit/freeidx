@@ -51,6 +51,21 @@ function ForumPickCard({ f, on, drill, onClick }: { f: ForumNode; on: boolean; d
 /** 正文 HTML 取纯文本：判空 / 判断草稿是否真有内容（TipTap 空文档是 `<p></p>`） */
 const plainText = (html: string) => html.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim();
 
+/**
+ * 发帖幂等键（0037）：同一次「提交意图」重试复用同一 token（超时/网络失败后再点发布不会落第二条主题）；
+ * 内容变化或发布成功后换新。格式满足服务端归一：8~64 位 [A-Za-z0-9_-]。
+ */
+function newClientToken(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().replace(/-/g, '');
+    }
+  } catch {
+    /* 非安全上下文等 */
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+}
+
 /** 发帖页（§4.4，/new 或 /forum/:fid/new）：
  *  两栏 —— 左主表单卡（8/12 栅格：版块/标题 + Composer + 标签选择 + 收费设置）、
  *  右功能卡（4/12 栅格，tabs 功能/附件，sticky）。提交仍走 Composer 内按钮 → POST /api/threads（doctype=0）。
@@ -131,6 +146,10 @@ export function ComposePage() {
   const publishedRef = useRef(false);
   /** 「发表主题」并入内容语言行后，页面按钮经该 ref 触发 Composer 内部提交 */
   const submitRef = useRef<(() => void) | null>(null);
+  /** 提交防重入锁（页面按钮层兜底；Composer 内部也有同款锁） */
+  const submitLockRef = useRef(false);
+  /** 幂等键缓存：同一份内容的失败重试复用 clientToken，内容变更/成功后换新 */
+  const submitKeyRef = useRef<{ key: string; token: string } | null>(null);
   const detected = detectContentLang(`${subject} ${body}`);
   const [tab, setTab] = useState<'fn' | 'file'>('fn');
   /* 分类弹窗（#staticBackdrop：一级 → 二级两步单选） */
@@ -157,7 +176,7 @@ export function ComposePage() {
   };
 
   const create = useMutation({
-    mutationFn: (change: ComposerSubmit) =>
+    mutationFn: ({ change, clientToken }: { change: ComposerSubmit; clientToken: string }) =>
       createThread({
         fid,
         subject,
@@ -173,10 +192,13 @@ export function ComposePage() {
         lang: boundLang || langSel || detected || undefined,
         // 匿名发帖：仅在服务端下发可用时提交（插件/用户组双闸门由服务端复核）
         ...(canAnon && anonOn ? { anonymous: true, anonName: anonName.trim() || undefined } : {}),
+        // 幂等键（0037）：同内容重试命中既有主题，服务端不再落第二条
+        clientToken,
       }),
     onSuccess: (d) => {
       /* 发布成功：先清本地草稿，再跳详情（否则下次进发帖页会把已发布的内容又恢复出来） */
       publishedRef.current = true;
+      submitKeyRef.current = null;
       if (me) clearComposeDraft(me.uid);
       void qc.invalidateQueries({ queryKey: ['threads'] });
       void qc.invalidateQueries({ queryKey: ['thread'] });
@@ -274,6 +296,7 @@ export function ComposePage() {
   }
 
   const submit = async (change: ComposerSubmit) => {
+    if (submitLockRef.current) return;
     if (!fid) {
       /* 已选一级版块、缺二级版块时给出更具体的提示（两级分开选，缺哪级说哪级） */
       setErr(currentKids.length > 0 ? t('please_select_sub_forum') : t('please_select_forum'));
@@ -284,8 +307,32 @@ export function ComposePage() {
       return;
     }
     setErr('');
-    // 服务端报错由 Composer 展示并重挂挂件换新 token（一次性 token 已被 siteverify 消耗）
-    await create.mutateAsync(change);
+    submitLockRef.current = true;
+    try {
+      /* 同一份表单内容的失败重试复用同一 clientToken（服务端幂等）；任一字段变化则换新 token */
+      const payloadKey = JSON.stringify([
+        fid,
+        subject.trim(),
+        change.html,
+        change.attachAids,
+        sellOn,
+        sellNum,
+        sellType,
+        boundLang || langSel || detected || '',
+        selTags,
+        canAnon && anonOn,
+        anonName.trim(),
+      ]);
+      let clientToken = submitKeyRef.current?.key === payloadKey ? submitKeyRef.current.token : '';
+      if (!clientToken) {
+        clientToken = newClientToken();
+        submitKeyRef.current = { key: payloadKey, token: clientToken };
+      }
+      // 服务端报错由 Composer 展示并重挂挂件换新 token（一次性 token 已被 siteverify 消耗）
+      await create.mutateAsync({ change, clientToken });
+    } finally {
+      submitLockRef.current = false;
+    }
   };
 
   /** 标签切换：最多 4 个，超出忽略 */

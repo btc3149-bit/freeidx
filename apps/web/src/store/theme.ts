@@ -8,7 +8,7 @@
  */
 import { create } from 'zustand';
 import { useEffect, useMemo } from 'react';
-import { useAuth } from './auth';
+import { shellLight, useAuth } from './auth';
 
 export interface LightSlide {
   name: string;
@@ -186,10 +186,14 @@ const LIGHT_DEFAULTS: LightConfig = {
   darkTime2: 7,
 };
 
-/** 主题配置：优先 bootstrap ext.light；未启用/加载中回落出厂默认 */
+/** 主题配置：优先 bootstrap ext.light；bootstrap 未落地前用壳注入的公开快照；都没有回落出厂默认 */
 export function useLight(): LightConfig {
   const ext = useAuth((s) => s.ext);
-  const raw = ext?.light as Partial<LightConfig> | undefined;
+  /* ext === undefined 表示 bootstrap 还没回来（成功回包必带 ext 对象，插件停用则是 {}）。
+     此前加载中直接落 LIGHT_OFF：顶栏缺「发现」入口/搜索框/暗色开关、友链与底栏也不显示，
+     bootstrap 到达后才整排跳出来。壳注入（apps/api injectShell）带同构配置，首帧即可按真实配置渲染；
+     bootstrap 回来后以 ext 为准（停用插件时 ext.light 为空 → LIGHT_OFF）。 */
+  const raw = (ext === undefined ? shellLight() : ext.light) as Partial<LightConfig> | undefined;
   /* 引用稳定性：此前每次调用都新建对象，任何把它放进 deps/props/memo 的地方都会整体失效；
      ext.light 未变时现在返回同一引用（关闭态本就是模块级常量 LIGHT_OFF）。 */
   return useMemo(() => {

@@ -1,13 +1,12 @@
 /**
  * 正文内嵌图片写时落盘（R2 本地化）：
- *  - 外链 `<img src="http(s)://…">`：下载字节转存 R2（tmp/ 暂存 + bbs_attach.status=0）；
- *  - 内联 `<img src="data:image/…;base64,…">`：解码字节转存 R2（同样的 tmp/ 记录）；
- * 两者都把 src 重写为 `/api/attachments/:aid/preview`，随 associateAttachments() 走正常的
- * tmp→attach 迁移、计数、删除与 GC。
+ *  - 外链 `<img src="http(s)://…">`：下载字节转存 R2（attach/YYYYmm 正式目录 + bbs_attach.status=0）；
+ *  - 内联 `<img src="data:image/…;base64,…">`：解码字节转存 R2（同样的 status=0 记录）；
+ * 两者都把 src 重写为 `/api/attachments/:aid/preview`，随 associateAttachments() 只做 DB 关联
+ * （不再搬运 R2 对象）、计数、删除与 GC。
  *
- * 为什么不放前端：跨域图片受 CORS 限制，浏览器读不到字节；而 data: 图在写时定稿会被
- * img 白名单拦掉（基带 `=` 补位不在白名单字符集内），非管理员一发帖就成空 src 裂图——只有服务端
- * 统一转存才能让「粘贴进来的图」对所有读者都可见。
+ * 为什么不放前端：跨域图片受 CORS 限制，浏览器读不到字节；而 data: 图若未转存，非管理员写时定稿
+ * 的 img 白名单会把它拦掉成空 src 裂图——只有服务端统一转存才能让「粘贴进来的图」对所有读者都可见。
  * 为什么写时做：本项目读路径零二次清洗（写时定稿），改写必须发生在 postMessageFmt 之前，
  * 且 message / message_fmt / image_urls / summary / SEO 都基于改写后的正文。
  *
@@ -15,16 +14,17 @@
  *  - 只接受魔数确认的位图（png/jpeg/gif/bmp/webp）；SVG/AVIF 等一律跳过（前者可携带脚本，
  *    后者无 MIME 映射），保留原外链；
  *  - SSRF：仅 http(s)、仅 80/443、拒绝本机/内网/云元数据地址字面量，重定向逐跳复检；
- *  - 单张 ≤10MB、单帖 ≤5 张 / 总量 ≤24MB、10s 超时、并发 3；
- *    （每张 = 1 fetch + 1 R2 put + 关联时 3 次 R2，成本与用户自带附件同档，故按附件量留余量）
+ *  - 单张 ≤10MB、单帖 ≤5 张 / 总量 ≤24MB、整体时间预算见 MAX_LOCALIZE_TOTAL_MS、并发 3；
+ *    （每张 = 1 fetch + 1 R2 put + 1 D1 INSERT；对象直接落最终 attach/ 目录，关联阶段零 R2 操作，
+ *     避免免费层 50 子请求上限在发帖尾部被打爆）
  *  - D1 预算见预算守卫：接近单次 invocation 上限即停止转存，宁可留外链也不让发帖失败；
  *  - 任一图片失败保留原样（data: 图由调用方随后剥离），绝不阻断发帖。
  */
 import type { D1b } from '../../core/db';
 import type { Env } from '../../types/env';
-import { attachType, storageExt, tmpKey } from './core';
+import { attachKey, attachType, storageExt, ymDir } from './core';
 
-/** 单帖最多转存张数（每张 1 fetch + 1 R2 put + 关联 3 次 R2，受 Workers 子请求预算约束） */
+/** 单帖最多转存张数（每张 1 fetch + 1 R2 put + 1 D1 INSERT，受 Workers 子请求预算约束） */
 const MAX_REMOTE_IMAGES = 5;
 /** 单张上限（公开图床极少超过；与附件上传 20MB 上限区分，控制并发内存） */
 const MAX_REMOTE_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -33,6 +33,12 @@ const MAX_REMOTE_TOTAL_BYTES = 24 * 1024 * 1024;
 /** D1 查询预留线：余下额度留给关联/计分/收尾，超线停止转存（留外链不影响发帖） */
 const D1_HEADROOM = 38;
 const FETCH_TIMEOUT_MS = 10_000;
+/**
+ * 整次转存的墙钟预算：写请求（发帖/回帖/编辑）同步等待这些下载，若放任 5 张 × 10s 超时，
+ * 最坏 2 批即 20s，正好撞上前端 20s 请求超时——表现为「发帖失败但服务端其实已落库」，
+ * 用户再点一次就是重复主题 / 编辑保存失败。预算封顶后超时图片保留原外链（或由调用方剥离）。
+ */
+const MAX_LOCALIZE_TOTAL_MS = 4_000;
 const MAX_REDIRECTS = 3;
 const DOWNLOAD_CONCURRENCY = 3;
 
@@ -47,7 +53,7 @@ export interface RemoteImageDeps {
 export interface RemoteLocalizeResult {
   /** 改写后的正文（无外链或全部失败时原样返回） */
   message: string;
-  /** 新建的暂存附件 aid，调用方需并入 attachAids 交给 associateAttachments */
+  /** 新建的待关联附件 aid，调用方需并入 attachAids 交给 associateAttachments */
   aids: number[];
 }
 
@@ -73,6 +79,7 @@ export async function localizeRemoteImages(
   const aids: number[] = [];
   let total = 0;
   let cursor = 0;
+  const deadline = Date.now() + MAX_LOCALIZE_TOTAL_MS;
 
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -82,8 +89,15 @@ export async function localizeRemoteImages(
       if (!url || total >= MAX_REMOTE_TOTAL_BYTES) return;
       // 预算已接近单次 invocation 上限：停手（剩余图片保留外链，发帖不能因子请求超限失败）
       if (deps.db.stats.d1Queries >= D1_HEADROOM) return;
+      // 墙钟预算耗尽：剩余图片不再下载（外链保留 / data: 图交给调用方清理）
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
       try {
-        const got = url.startsWith('data:') ? decodeDataImage(url) : canFetch ? await downloadImage(url) : null;
+        const got = url.startsWith('data:')
+          ? decodeDataImage(url)
+          : canFetch
+            ? await downloadImage(url, Math.min(deadline, Date.now() + FETCH_TIMEOUT_MS))
+            : null;
         if (!got) continue;
         if (total + got.bytes.length > MAX_REMOTE_TOTAL_BYTES) continue;
         total += got.bytes.length;
@@ -142,18 +156,37 @@ export function collectDataImageSrcs(message: string): string[] {
   return out;
 }
 
+/** 可安全内联渲染的 data: 位图（与 sanitize.ts 的 img_url 白名单保持同一口径；禁止 SVG/百分号编码） */
+const SAFE_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|gif|bmp|webp)(?:;[a-z0-9_.-]+=[a-z0-9_.-]+)*;base64,[\w+/=-]+$/i;
+
+/** 站内自有静态资源前缀：这些相对路径由站点自身提供，允许保留 */
+const SITE_ASSET_PREFIX_RE = /^\/(?:api\/attachments\/|files\/|emoicon\/|avatars\/|theme-light\/|fonts\/|assets\/)/i;
+
+/** 读者浏览器能否真正加载到该图片地址（不能的一律视为死图，避免落库成 alt 裂图） */
+function isRenderableSrc(src: string): boolean {
+  if (!src) return false;
+  if (/^https?:\/\//i.test(src) || src.startsWith('//')) return true;
+  if (/^data:/i.test(src)) return SAFE_DATA_IMAGE_RE.test(src);
+  // 其余协议（blob:/file:/javascript:/cid: 等）一律不可渲染；相对路径只放行站内自有前缀
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return false;
+  return SITE_ASSET_PREFIX_RE.test(src);
+}
+
 /**
- * 清掉正文里**永远无法渲染**的图片：`blob:`（粘贴页的内存地址）与 `file:`（发帖人本机磁盘）。
- * 这两类地址服务端拿不到字节、读者浏览器也打不开，留着只会得到一张「alt 裂图」的空 <img>
- * （非管理员还会被 img 白名单置成 src=""）。必须在 postMessageFmt **之前**调用；
- * 已转成 `/api/attachments/:aid/preview` 的图片与本函数无关。
+ * 清掉正文里**永远无法渲染**的图片：
+ *  - `blob:`（粘贴页内存地址）与 `file:`（发帖人本机磁盘）；
+ *  - 非安全形态的 `data:`（SVG / 百分号编码 / 非位图，写时定稿会被置成空 src）；
+ *  - 无法解析到本站资源的相对路径（复制网页 HTML 常见的 `image.png` / `./x.png`）与无 src 的 `<img>`。
+ * 这些留着只会得到「alt 裂图」的空壳；必须在 postMessageFmt **之前**调用（admin 原文放行也依赖这一步）。
+ * 已转成 `/api/attachments/:aid/preview` 的图片与站内 `/files/` 等自有资源不受影响。
  */
 export function stripDeadImages(message: string): string {
   return message.replace(IMG_TAG_RE, (tag) => {
     const m = SRC_ATTR_RE.exec(tag);
-    if (!m) return tag;
+    if (!m) return '';
     const src = (m[1] ?? m[2] ?? m[3] ?? '').trim().replace(/&amp;/g, '&');
-    return /^(?:blob:|file:)/i.test(src) ? '' : tag;
+    return isRenderableSrc(src) ? tag : '';
   });
 }
 
@@ -188,14 +221,16 @@ interface DownloadedImage {
   name: string;
 }
 
-/** 下载外链图片：手动跟随重定向（逐跳 SSRF 复检）、超时、体积上限、魔数确认类型 */
-async function downloadImage(raw: string): Promise<DownloadedImage | null> {
+/** 下载外链图片：手动跟随重定向（逐跳 SSRF 复检）、超时（共享终点时间戳，重定向不重置预算）、体积上限、魔数确认类型 */
+async function downloadImage(raw: string, deadlineMs = Date.now() + FETCH_TIMEOUT_MS): Promise<DownloadedImage | null> {
   let url = raw;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!isSafeRemoteUrl(url)) return null;
+    const left = deadlineMs - Date.now();
+    if (left <= 0) return null;
     const res = await fetch(url, {
       redirect: 'manual',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.max(1, left)),
       headers: { accept: 'image/png,image/jpeg,image/gif,image/bmp,image/webp;q=0.9,*/*;q=0.1' },
     });
     if (res.status >= 300 && res.status < 400) {
@@ -248,14 +283,16 @@ async function readLimited(res: Response, max: number): Promise<Uint8Array | nul
 
 /**
  * data: 内联图 → 字节（只认 base64 的位图，魔数复核与下载路径同一套嗅探）。
+ * 兼容 MIME 参数（如 `data:image/png;charset=utf-8;base64,...`）与 URL-safe base64（-_）。
  * 不支持百分号编码的 data URL（罕见且长度不可控），返回 null 交给调用方剥离。
  */
 export function decodeDataImage(url: string): DownloadedImage | null {
-  const m = /^data:image\/[a-z0-9.+-]+;base64,([\w+/=]+)$/i.exec(url.replace(/\s/g, ''));
-  const b64 = m?.[1];
-  if (!b64) return null;
+  const m = /^data:image\/[a-z0-9.+-]+(?:;[a-z0-9_.-]+=[a-z0-9_.-]+)*;base64,([\w+/=-]+)$/i.exec(url.replace(/\s/g, ''));
+  const raw = m?.[1];
+  if (!raw) return null;
   // base64 体积 ≈ 4/3 原始字节：先按字符串长度挡掉超大内联图，避免无谓解码占 CPU
-  if (b64.length > Math.ceil((MAX_REMOTE_IMAGE_BYTES * 4) / 3) + 4) return null;
+  if (raw.length > Math.ceil((MAX_REMOTE_IMAGE_BYTES * 4) / 3) + 4) return null;
+  const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
   let bytes: Uint8Array;
   try {
     const bin = atob(b64);
@@ -356,14 +393,18 @@ export function isPrivateHost(hostname: string): boolean {
 
 /* ------------------------------- R2 落盘 ------------------------------- */
 
-/** 写 tmp/ 对象 + status=0 行（与 POST /api/attachments 同构，便于复用 GC/关联/权限闸门） */
+/**
+ * 写最终 attach/YYYYmm 目录对象 + status=0 行（与 POST /api/attachments 同构，便于复用 GC/关联/权限闸门）。
+ * 对象直接落最终 key：关联只翻 status/tid/pid，不再做 get+put+delete 三次 R2 往返（每张图省 3 个子请求）。
+ */
 async function storeImage(
   deps: RemoteImageDeps,
   bucket: { put?: unknown; delete?: unknown },
   uid: number,
   got: DownloadedImage,
 ): Promise<number> {
-  const key = tmpKey(uid, storageExt(got.ext));
+  const ts = Math.floor(Date.now() / 1000);
+  const key = attachKey(ymDir(ts), storageExt(got.ext));
   const put = bucket.put as (k: string, v: Uint8Array, o: { httpMetadata: { contentType: string } }) => Promise<unknown>;
   await put.call(bucket, key, got.bytes, { httpMetadata: { contentType: 'application/octet-stream' } });
   const row = await deps.db
@@ -371,11 +412,11 @@ async function storeImage(
       `INSERT INTO bbs_attach (tid,pid,uid,filesize,width,height,filename,orgfilename,filetype,create_date,downloads,isimage,status,credits)
        VALUES (0,0,?,?,0,0,?,?,?,?,0,1,0,0) RETURNING aid`,
     )
-    .bind(uid, got.bytes.length, key, got.name, attachType(got.ext), Math.floor(Date.now() / 1000))
+    .bind(uid, got.bytes.length, key, got.name, attachType(got.ext), ts)
     .first<{ aid: number }>();
   const aid = Number(row?.aid ?? 0);
   if (!aid) {
-    // 行写失败：回收刚落的对象，避免留下无主 tmp 对象
+    // 行写失败：回收刚落的对象，避免留下无主对象
     const del = bucket.delete as ((k: string) => Promise<unknown>) | undefined;
     if (typeof del === 'function') await del.call(bucket, key).catch(() => undefined);
     return 0;

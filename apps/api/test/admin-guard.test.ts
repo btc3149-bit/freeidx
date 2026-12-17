@@ -70,4 +70,16 @@ describe('后台守卫 admin_at（T3-3 DoD）', () => {
     const res = await hit(e);
     expect(res.status).toBe(403);
   });
+
+  it('会话探针 GET /api/admin/session：合法令牌 → 200 { ok:true }；缺令牌 → 403 NO_PERMISSION', async () => {
+    const e = env(rulesForUser(1, 1, 0));
+    const tok = await issueAdminToken(SECRET, 1, 0);
+    const okRes = await app.request('/api/admin/session', { headers: { cookie: `admin_at=${tok}` } }, e as never);
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toMatchObject({ code: Code.OK, data: { ok: true } });
+
+    const deny = await app.request('/api/admin/session', {}, e as never);
+    expect(deny.status).toBe(403);
+    expect(((await deny.json()) as { code: number }).code).toBe(Code.NO_PERMISSION);
+  });
 });

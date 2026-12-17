@@ -59,6 +59,9 @@ export async function fileToPngDataUrlResize(file: File, size = 128, maxBytes = 
 /** 长边上限：列表三列栅格在 2x 屏下约 320px，400 足够；与服务端 ATTACH_THUMB_MAX_BYTES 对齐 */
 const THUMB_MAX_SIDE = 400;
 const THUMB_MAX_BYTES = 60_000;
+/** 正文中图：桌面正文列宽约 780px，960 覆盖 1x 屏；与服务端 ATTACH_MEDIUM_MAX_BYTES 对齐 */
+const INLINE_MAX_SIDE = 960;
+const INLINE_MAX_BYTES = 240_000;
 
 /** 等比缩放到长边 ≤maxSide 并编码为 WebP（不放大：原图更小时直接按原尺寸编码） */
 function drawScaledWebp(img: HTMLImageElement, maxSide: number): Promise<Blob | null> {
@@ -89,15 +92,47 @@ function drawScaledWebp(img: HTMLImageElement, maxSide: number): Promise<Blob | 
 export async function fileToWebpThumb(file: File, maxSide = THUMB_MAX_SIDE): Promise<Blob | null> {
   try {
     const img = await loadImage(file);
-    let side = maxSide;
-    for (;;) {
-      const blob = await drawScaledWebp(img, side);
-      // 服务端按 RIFF/WEBP 魔数校验，非 WebP 一律丢弃，这里提前拦下省一次无效上传
-      if (!blob || blob.type !== 'image/webp') return null;
-      if (blob.size <= THUMB_MAX_BYTES || side <= 120) return blob;
-      side = Math.max(120, Math.floor(side * 0.75));
-    }
+    return await encodeWebpWithin(img, maxSide, THUMB_MAX_BYTES);
   } catch {
     return null;
   }
+}
+
+/** 同一张图按体积预算逐级缩小编码为 WebP；编码失败/浏览器不支持 WebP 返回 null */
+async function encodeWebpWithin(img: HTMLImageElement, startSide: number, maxBytes: number): Promise<Blob | null> {
+  let side = startSide;
+  for (;;) {
+    const blob = await drawScaledWebp(img, side);
+    // 服务端按 RIFF/WEBP 魔数校验，非 WebP 一律丢弃，这里提前拦下省一次无效上传
+    if (!blob || blob.type !== 'image/webp') return null;
+    if (blob.size <= maxBytes || side <= 120) return blob;
+    side = Math.max(120, Math.floor(side * 0.75));
+  }
+}
+
+/**
+ * 一次解码生成「列表缩略图 + 正文中图」两张 WebP（以及原图宽高）：
+ *  - thumb：长边 ≤400px / ≤60KB，列表卡与移动端正文图用；
+ *  - medium：长边 ≤960px / ≤240KB，仅原图长边 >400 时生成（小图用缩略图即够），桌面正文图用；
+ *  - 任一张生成失败都不影响上传，服务端按缺省链回退（medium→thumb→原图）。
+ * 只解码一次，避免 readDims / thumb / medium 三次解码同一张大图。
+ */
+export async function fileToImageDerivatives(
+  file: File,
+): Promise<{ w: number; h: number; thumb: Blob | null; medium: Blob | null }> {
+  let img: HTMLImageElement;
+  try {
+    img = await loadImage(file);
+  } catch {
+    return { w: 0, h: 0, thumb: null, medium: null };
+  }
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (!w || !h) return { w: 0, h: 0, thumb: null, medium: null };
+  const thumb = await encodeWebpWithin(img, THUMB_MAX_SIDE, THUMB_MAX_BYTES);
+  const medium =
+    Math.max(w, h) > THUMB_MAX_SIDE
+      ? await encodeWebpWithin(img, INLINE_MAX_SIDE, INLINE_MAX_BYTES)
+      : null;
+  return { w, h, thumb, medium };
 }

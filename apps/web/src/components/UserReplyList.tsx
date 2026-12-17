@@ -8,6 +8,7 @@ import { Link } from 'react-router';
 import { fmtDate, fetchMyReplies, fetchUserReplies, type UserReplyItem } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { Button } from './ui';
+import { PostHtml } from './PostHtml';
 
 interface Props {
   /** 'me' 走本人接口（登录态），否则按 uid 拉公开回帖 */
@@ -75,7 +76,7 @@ export function UserReplyList({ uid, active }: Props) {
               </Link>
               {t('follow_replied_suffix')}
             </div>
-            <div className="post-body mt-2 break-words text-sm leading-6" dangerouslySetInnerHTML={{ __html: r.message_fmt }} />
+            <PostHtml className="post-body mt-2 break-words text-sm leading-6" html={r.message_fmt} />
             <div className="mt-1.5 text-xs text-lt-grey">
               {fmtDate(r.create_date)} ·{' '}
               <Link className="text-zh-deep-link transition-colors hover:text-brand" to={`/thread/${r.tid}`}>

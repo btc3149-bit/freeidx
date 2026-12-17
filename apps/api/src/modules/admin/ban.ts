@@ -262,7 +262,7 @@ export function adminBanRoutes(): Hono<ReadEnv> {
     if (!stmts.length) throw new AppError(Code.NO_PERMISSION, t('ban.targetIsAdmin'));
 
     await db.batch(stmts);
-    for (const uid of affected) await cache.del(`user:${uid}`);
+    await cache.delMany(affected.map((uid) => `user:${uid}`));
     return ok(c, t('ban.banned'), { data: { uids: affected, skipped, ...input } });
   });
 

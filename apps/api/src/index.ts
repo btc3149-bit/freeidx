@@ -4,7 +4,7 @@
  */
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { AVAILABLE_LOCALES, DEFAULT_LOCALE, localizedSetting, siteDescriptionOf, siteTitleOf } from '@freeidx/shared';
+import { AVAILABLE_LOCALES, DEFAULT_LOCALE, localizedSetting, siteDescriptionOf, siteTitleOf, type NavItem } from '@freeidx/shared';
 import type { Env } from './types/env';
 import { D1b } from './core/db';
 import { Cache } from './core/cache';
@@ -24,6 +24,7 @@ import { loadSetting } from './core/loaders';
 import { loadPreloadMap, shellPreloadTags } from './core/preload-map';
 import { listPreloadScript, threadPreloadScript } from './core/shell-preload';
 import { loadThemeId } from './core/theme';
+import { loadLightPayload } from './extensions/light';
 import { escAttr, iconLinkTags } from './core/fmt';
 import { acceptLangOf, createApiT, t0, type ApiT } from './core/i18n';
 import { threadRoutes } from './modules/thread/routes';
@@ -44,6 +45,7 @@ import { rankRoutes } from './modules/rank/routes';
 import { vRoutes } from './modules/v/routes';
 import { pluginsRoutes } from './modules/plugins/routes';
 import { themeRoutes } from './modules/theme/routes';
+import { loadInsertCodes } from './modules/plugins/routes';
 import { adminRoutes } from './modules/admin/routes';
 import { adminForumRoutes } from './modules/admin/forums';
 import { adminUserRoutes } from './modules/admin/users';
@@ -107,12 +109,16 @@ const corsMiddleware = cors({
   exposeHeaders: ['X-Db-Queries-Warn', 'X-Edge-Cache', 'MCP-Protocol-Version'],
 });
 /**
- * 只对 /api（含裸 `/api`）生效。用显式判断而不是 `app.use('/api/*')`：
- * Hono 的 cors 用 `headers.append('Vary', 'Origin')`，同一请求命中两条挂载会写成
- * "Origin, Origin"，比不收窄还脏。
+ * 只对 /api（含裸 `/api`）且**携带 Origin 请求头**的请求生效。
+ * 同源 GET/fetch 通常不带 Origin，无需 ACAO/ACAM/ACEH 与 `Vary: Origin`（此前这些头
+ * 每个 API 响应都白发一遍，约 200B/次，还会把 `Vary: Origin` 带进浏览器/中间缓存）；
+ * 跨域请求、预检（OPTIONS + Origin）与同源写请求（浏览器会带 Origin）仍走完整白名单校验。
+ * 用显式判断而不是 `app.use('/api/*')`：Hono 的 cors 用 `headers.append('Vary', 'Origin')`，
+ * 同一请求命中两条挂载会写成 "Origin, Origin"，比不收窄还脏。
  */
 app.use('*', async (c, next) => {
   if (c.req.path !== '/api' && !c.req.path.startsWith('/api/')) return next();
+  if (!c.req.header('origin')) return next();
   return corsMiddleware(c, next);
 });
 // 多域名收敛（canonical host）：页面导航落到非主域名时 301 到后台「站点网址」。
@@ -299,12 +305,36 @@ app.onError(handleError);
 const CJK_FONT_URL = '/fonts/HarmonyOS_Sans_SC_Medium.subset.v2-00.woff2';
 
 /**
+ * 内联 <script> 里的 JSON 序列化：转义 `<` `>` `&` 与 JS 行分隔符（U+2028/U+2029），
+ * 避免管理员配置的文案（如导航名 `</script>`）提前闭合脚本标签造成 XSS/语法错误；
+ * 转义后仍是等价 JSON（`<` 在 JS 字符串字面量里就是 `<`）。
+ */
+function jsonForInlineScript(v: unknown): string {
+  const json = JSON.stringify(v ?? null);
+  let out = '';
+  for (let i = 0; i < json.length; i++) {
+    const ch = json.charAt(i);
+    const code = json.charCodeAt(i);
+    if (ch === '<') out += '\\u003c';
+    else if (ch === '>') out += '\\u003e';
+    else if (ch === '&') out += '\\u0026';
+    else if (code === 0x2028) out += '\\u2028';
+    else if (code === 0x2029) out += '\\u2029';
+    else out += ch;
+  }
+  return out;
+}
+
+/**
  * SPA 壳引导注入：在业务脚本之前写死「启用主题 id + 前台语言」，前端首帧即可用。
  *
  *  - `window.__FI_THEME__`：省掉一次 /api/theme/active 引导请求，也避免「先默认主题再换肤」的闪烁；
  *  - `window.__FI_LANG__`：**站点语言**。前端据此直接拉对应语言包——此前首帧只能按
  *    localStorage/DEFAULT_LOCALE(en-us) 猜，中文站点首访会先下 en-us 包、渲染一帧英文，
  *    bootstrap 到达后再补下 zh-cn 包（实测同一页面下载两个词典 chunk）。
+ *  - `window.__FI_NAV__` / `window.__FI_LIGHT__`：顶栏首帧公开配置（setting.nav 与 ext.light 同构）。
+ *    bootstrap 到达前前端拿不到 setting/ext，此前顶栏先按版块快照渲染一排「版块名」、且缺发现页/搜索/
+ *    暗色开关，等回包才整体换成配置后的导航；壳注入后首帧就是最终形态（均为游客同样可见的公开数据）。
  *  - `<html lang>`：落 CSS 用的语言标记，让 --font-app 从一开始就选中正确字体。按完整协商链取值：
  *    用户偏好（localStorage）> 浏览器语言（navigator.languages）> 站点语言 —— 与 lib/i18n 的
  *    initialLocale 同序，避免首帧先按站点语言下字体、挂载后再换（中文站点的英文浏览器访客同理）。
@@ -324,6 +354,7 @@ async function injectShell(
   siteLang: string,
   site: { title: string; description: string; favicon?: string; contentLang?: number } | null = null,
   preloadHtml = '',
+  boot: { nav: NavItem[] | null; light: unknown; insertCodes?: Record<string, string> | null } = { nav: null, light: null },
 ): Promise<Response> {
   try {
     const html = await res.text();
@@ -343,6 +374,14 @@ async function injectShell(
       `<script>window.__FI_THEME__=${JSON.stringify(themeId)};` +
       `window.__FI_LANG__=${JSON.stringify(siteLang)};` +
       `window.__FI_CONTENT_LANG_MODE__=${JSON.stringify(contentLangMode)};` +
+      /* 顶栏首帧公开配置：bootstrap 到达前先用壳注入值渲染，避免先闪出错误的版块导航/缺入口的顶栏。
+       * 与 title/description 同属全站同值信息（游客 bootstrap 同样下发，不含任何访客数据），
+       * 共用同一条壳页缓存副本；bootstrap 到达后前端一律以实时 setting/ext 为准。 */
+      `window.__FI_NAV__=${jsonForInlineScript(boot.nav)};` +
+      `window.__FI_LIGHT__=${jsonForInlineScript(boot.light)};` +
+      /* 八个注入位原始 HTML（全站同值公开配置）：壳页同步下发，前端不再每页发 /api/insert-codes；
+       * null = 插件停用；键缺省 = 壳未注入（本地 dev / 旧缓存），前端回落接口请求。 */
+      (boot.insertCodes !== undefined ? `window.__FI_INSERTS__=${jsonForInlineScript(boot.insertCodes)};` : '') +
       `var FI_L=${JSON.stringify(AVAILABLE_LOCALES)};` +
       `function fiM(a){for(var i=0;i<a.length;i++){var t=String(a[i]||"").toLowerCase().replace(/_/g,"-");` +
       `if(!t)continue;if(FI_L.indexOf(t)>=0)return t;var b=t.split("-")[0];` +
@@ -460,7 +499,12 @@ app.notFound(async (c) => {
    * 首屏预载：词条包（`main.tsx` 里唯一阻塞 createRoot 的动态 import）+ bootstrap 请求。
    * 清单读不到（本地 dev / 旧产物）时仍会给出 bootstrap 那一条纯静态标签，功能不受影响。
    */
-  const preloadHtml = shellPreloadTags(await loadPreloadMap(c.env, c.req.url), siteLang);
+  const [preloadMap, light, insertCodes] = await Promise.all([
+    loadPreloadMap(c.env, c.req.url),
+    setting ? loadLightPayload(c.get('cache'), c.get('db')).catch(() => null) : Promise.resolve(null),
+    setting ? loadInsertCodes(c.get('cache'), c.get('db')).catch(() => undefined) : Promise.resolve(undefined),
+  ]);
+  const preloadHtml = shellPreloadTags(preloadMap, siteLang);
   return injectShell(
     res,
     themeId,
@@ -476,6 +520,7 @@ app.notFound(async (c) => {
         }
       : null,
     preloadHtml,
+    { nav: setting?.nav ?? null, light, insertCodes },
   );
 });
 

@@ -72,7 +72,9 @@ export function fakeD1Sql(rules: SqlRule[]) {
         return self;
       },
       first: async () => {
-        const f = resolve(sql, params).first;
+        const rl = resolve(sql, params);
+        maybeThrow(rl);
+        const f = rl.first;
         return (typeof f === 'function' ? f(params) : (f ?? null)) ?? null;
       },
       all: async () => {

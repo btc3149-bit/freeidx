@@ -69,6 +69,26 @@ export function policyFor(key: string): KeyPolicy {
 
 /** L0 进程内缓存（isolate 级） */
 const l0 = new Map<string, { v: string; exp: number }>();
+/**
+ * L0 条目上限：键空间含 user:{uid} / rank:* / send_ip:* 等按访问者或参数展开的键，
+ * 过期条目只会在「再次访问同一键」时被删掉，长驻 isolate 里 Map 会无限膨胀（内存压力）。
+ * 超限时先清过期项，仍超限再按插入序淘汰最旧键（配置键被淘汰只会多一次 L2/KV 读，无正确性影响）。
+ */
+const L0_MAX_ENTRIES = 512;
+function l0Prune(now: number): void {
+  for (const [k, e] of l0) {
+    if (e.exp <= now) l0.delete(k);
+  }
+  if (l0.size <= L0_MAX_ENTRIES) return;
+  for (const k of l0.keys()) {
+    l0.delete(k);
+    if (l0.size <= L0_MAX_ENTRIES) break;
+  }
+}
+function l0Set(key: string, v: string, exp: number, now: number): void {
+  if (!l0.has(key) && l0.size >= L0_MAX_ENTRIES) l0Prune(now);
+  l0.set(key, { v, exp });
+}
 export function l0Clear(): void {
   l0.clear();
 }
@@ -105,7 +125,7 @@ export class Cache {
     if (policy.layers.includes('L1')) {
       const v = await this.kvGet(`fi:${key}`);
       if (v != null) {
-        l0.set(key, { v, exp: now + L0_MAX_TTL }); // L1 命中也回填 L0 短存（上限 30s）
+        l0Set(key, v, now + L0_MAX_TTL, now); // L1 命中也回填 L0 短存（上限 30s）
         return JSON.parse(v) as T;
       }
     }
@@ -115,7 +135,7 @@ export class Cache {
         .bind(key, now)
         .first<{ v: string }>();
       if (row) {
-        l0.set(key, { v: row.v, exp: now + Math.min(policy.ttl, L0_MAX_TTL) });
+        l0Set(key, row.v, now + Math.min(policy.ttl, L0_MAX_TTL), now);
         return JSON.parse(row.v) as T;
       }
     }
@@ -129,7 +149,7 @@ export class Cache {
     const v = JSON.stringify(value);
 
     // L0 过期一律钳到 L0_MAX_TTL：避免逐 isolate 副本按 1h 的 KV 口径长期陈旧
-    if (policy.layers.includes('L0')) l0.set(key, { v, exp: now + Math.min(ttl, L0_MAX_TTL) });
+    if (policy.layers.includes('L0')) l0Set(key, v, now + Math.min(ttl, L0_MAX_TTL), now);
     this.loaded.delete(key); // 值已更新 → 请求级去重表失效，后续 remember 以新值为准
     if (policy.layers.includes('L1')) await this.kvPut(`fi:${key}`, v, ttl);
     if (policy.layers.includes('L2')) {
@@ -159,6 +179,38 @@ export class Cache {
       } catch (e) {
         // fail-soft 同上：业务写已提交时 del 失败绝不能把整个请求打成 500（否则用户重试 = 重复发帖）。
         console.warn('[cache] L2 del failed:', e instanceof Error ? e.message : e);
+      }
+    }
+  }
+
+  /**
+   * 批量主动失效（cron/批量封禁/批量升组等一次影响多用户的路径）。
+   * 逐键 del 会对每个 user:{uid} 各发一条 D1 DELETE（200 个用户 = 200 条查询，直接越过免费层
+   * 单 invocation 50 条上限）；这里合并成按 90 个键一块的 IN 删除（D1 绑定参数上限 100）。
+   * 与 del 同样 fail-soft：缓存失效失败不得把已提交的业务响应打成 500。
+   */
+  async delMany(keys: string[]): Promise<void> {
+    const uniq = [...new Set(keys)];
+    if (!uniq.length) return;
+    const l1: string[] = [];
+    const l2: string[] = [];
+    for (const key of uniq) {
+      const policy = policyFor(key);
+      l0.delete(key);
+      this.loaded.delete(key);
+      if (policy.layers.includes('L1')) l1.push(`fi:${key}`);
+      if (policy.layers.includes('L2')) l2.push(key);
+    }
+    for (const k of l1) await this.kvDel(k);
+    for (let i = 0; i < l2.length; i += 90) {
+      const chunk = l2.slice(i, i + 90);
+      try {
+        await this.db
+          .prepare(`DELETE FROM bbs_cache WHERE k IN (${chunk.map(() => '?').join(',')})`)
+          .bind(...chunk)
+          .run();
+      } catch (e) {
+        console.warn('[cache] L2 delMany failed:', e instanceof Error ? e.message : e);
       }
     }
   }

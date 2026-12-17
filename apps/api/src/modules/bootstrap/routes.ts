@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import { effectiveBanScope, normForumNameI18n } from '@freeidx/shared';
 import { USER_PUBLIC_COLS } from '../../core/db/columns';
-import type { D1b } from '../../core/db';
+import type { D1b, Stmt } from '../../core/db';
 import type { GroupForAccess } from '../../core/access';
 import { forumListAccessFilter } from '../../core/access';
 import { hasSeeCheck } from '../../core/check';
@@ -59,13 +59,9 @@ export function bootstrapRoutes(): Hono<ReadEnv> {
         /* 公告多语言（0028）**不下发**：只有版块页用它，而版块页自己的
            GET /api/forums/:fid/threads 已随 forum 对象带上 announcementI18n
            （见 modules/thread/routes.ts）。让全站每次 bootstrap 都背 15KB 没有意义。 */
-        /* SEO 标题/关键词只下发**单值**，不下发 10 语言映射（0028）：
-           - 前端全站零引用（页面标题由 Layout 用站点标题统一设置，版块页不覆盖）；
-           - SEO 产物由 prerender 直接查库生成，且固定按站点语言取词
-             （modules/seo/core.ts），10 个语言里只有 1 个会进 HTML。
-           单值保留是因为量极小（合计 ~1KB），给主题留一个「页面标题」的取词入口。 */
-        seoTitle: f.seo_title,
-        seoKeywords: f.seo_keywords,
+        /* seoTitle / seoKeywords 不再下发：前端全站零引用，SEO 产物由 prerender 直接查库
+           按站点语言生成（modules/seo/core.ts），bootstrap 每次首屏少背 ~2.5KB 原始 JSON。
+           主题若需要可从版块页接口或 SEO 产物取词。 */
         /* 二级版块：上级版块 fid，0 = 一级版块（前端据此归并二级导航） */
         parentFid: f.parent_fid,
         /* 生效内容语言（0024，已含父版块继承）：非空时发帖页锁定语言选择，服务端强制该语言 */
@@ -103,10 +99,13 @@ export function bootstrapRoutes(): Hono<ReadEnv> {
       // 站点运行数据：全站贴子总数 + 用户数（bbs_forum 无 posts 反规范化列 → COUNT(bbs_post)），
       // 'runtime_card' 走默认键策略 L0+L2 / 60s 读穿，预算友好
       remember(cache, 'runtime_card', async () => {
-        const [posts, users] = await Promise.all([
-          db.prepare<{ c: number }>('SELECT COUNT(*) AS c FROM bbs_post').first<{ c: number }>(),
-          db.prepare<{ c: number }>('SELECT COUNT(*) AS c FROM bbs_user').first<{ c: number }>(),
+        // 两条 COUNT 互不依赖：合进单次 D1 batch（1 子请求 / 1 轮往返，原为 2 个并行子请求）
+        const rs = await db.batch([
+          db.prepare('SELECT COUNT(*) AS c FROM bbs_post') as unknown as Stmt,
+          db.prepare('SELECT COUNT(*) AS c FROM bbs_user') as unknown as Stmt,
         ]);
+        const posts = (rs[0]?.results?.[0] ?? null) as { c: number } | null;
+        const users = (rs[1]?.results?.[0] ?? null) as { c: number } | null;
         return { posts: Number(posts?.c ?? 0), users: Number(users?.c ?? 0) };
       }),
       getExtensions(cache, db, c.env),
@@ -218,24 +217,27 @@ interface BootstrapMe {
  * 语义不变（仍按 uid 实时 COUNT，未读数是实时口径）。
  */
 async function loadMe(db: D1b, uid: number, grouplist: Record<number, GroupForAccess>): Promise<BootstrapMe | null> {
-  const [u, counts] = await Promise.all([
+  // 用户行 + 4 项社交计数互不依赖：合并进单次 D1 batch（1 子请求 / 1 轮往返）
+  const res = await db.batch([
     db
-      .prepare<Record<string, number | string>>(
+      .prepare(
         `SELECT ${USER_PUBLIC_COLS}, golds, rmbs, ban_scope, ban_until, ban_reason FROM bbs_user WHERE uid = ?`,
       )
-      .bind(uid)
-      .first<Record<string, number | string>>(),
+      .bind(uid) as unknown as Stmt,
     db
-      .prepare<{ followers: number; following: number; favorites: number; unread: number }>(
+      .prepare(
         `SELECT
            (SELECT COUNT(*) FROM bbs_follow WHERE followee_uid = ?) AS followers,
            (SELECT COUNT(*) FROM bbs_follow WHERE follower_uid = ?) AS following,
            (SELECT COUNT(*) FROM bbs_favorite WHERE uid = ?) AS favorites,
            (SELECT COUNT(*) FROM bbs_notice WHERE recvuid = ? AND isread = 0) AS unread`,
       )
-      .bind(uid, uid, uid, uid)
-      .first<{ followers: number; following: number; favorites: number; unread: number }>(),
+      .bind(uid, uid, uid, uid) as unknown as Stmt,
   ]);
+  const u = (res[0]?.results?.[0] ?? null) as Record<string, number | string> | null;
+  const counts = (res[1]?.results?.[0] ?? null) as
+    | { followers: number; following: number; favorites: number; unread: number }
+    | null;
   if (!u) return null;
   const avatarAuto = avatarAutoOf(Number(u.avatar), u.avatar_auto);
   return {

@@ -20,7 +20,11 @@ import { isVideoEmbedSrc } from '@freeidx/shared';
 
 // ── 属性值校验规则（PCRE → JS，i 保留；s 标志无 '.' 参与，省略） ──
 const P = {
-  img_url: /^(((https?:\/\/[^'"\\<>:\s]+(:\d+)?)?[^'"\\<>:\s]*)|(data:image\/png;base64,[\w\/+]+))$/i,
+  /* 图片地址白名单：外链/站内相对路径，外加「位图 data: + base64」（含 MIME 参数与 `=` 补位；
+     SVG/百分号编码不放行）。旧口径只放行 `data:image/png;base64,[\w/+]+` 且不允许 `=`，
+     带 padding 的 base64 图会被置成空 src 成裂图——与 remote.ts 的 SAFE_DATA_IMAGE_RE 同口径。 */
+  img_url:
+    /^(((https?:\/\/[^'"\\<>:\s]+(:\d+)?)?[^'"\\<>:\s]*)|(data:image\/(?:png|jpe?g|gif|bmp|webp)(?:;[a-z0-9_.-]+=[a-z0-9_.-]+)*;base64,[\w+\/=_-]+))$/i,
   url: /^(https?:\/\/[^'"\\<>:\s]+(:\d+)?)?[^'"\\<>:\s]*$/i,
   ed2k: /^(?:ed2k|thunder|qvod|magnet):\/\/[^\s'"\\<>]+$/i,
   // 整体锚定 + 严格枚举：原写法 `^(#\w{3,6})|(rgb(...)|(\w{3,10}))$` 因交替优先级把锚点拆散

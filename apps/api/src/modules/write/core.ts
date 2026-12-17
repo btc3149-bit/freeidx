@@ -88,6 +88,8 @@ export interface ThreadDraft {
   anonymous?: boolean;
   /** 匿名展示名（≤20 字；空串使用插件默认匿名名） */
   anonName?: string;
+  /** 发帖幂等键（0037）：同一提交意图重试复用；空串不参与去重 */
+  clientToken?: string;
 }
 
 export interface ReplyDraft {
@@ -99,6 +101,28 @@ export interface ReplyDraft {
 
 const now = (): number => Math.floor(Date.now() / 1000);
 const codeLen = (s: string): number => [...s].length;
+
+/** 发帖幂等键归一（0037）：8~64 位 [A-Za-z0-9_-]；缺失/非法按未提供处理（不参与去重） */
+function normalizeClientToken(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  return s.length >= 8 && s.length <= 64 && /^[A-Za-z0-9_-]+$/.test(s) ? s : '';
+}
+
+/** 按幂等键回查已创建主题（取 firstpid 而非 JOIN 首帖：并发窗口内首帖 tid 可能尚未回填） */
+async function findThreadByClientToken(
+  db: D1b,
+  uid: number,
+  token: string,
+): Promise<{ tid: number; pid: number; ok: number } | null> {
+  const row = await db
+    .prepare<{ tid: number; pid: number; ok: number }>(
+      'SELECT tid, ok, firstpid AS pid FROM bbs_thread WHERE uid = ? AND client_token = ? LIMIT 1',
+    )
+    .bind(uid, token)
+    .first<{ tid: number; pid: number; ok: number }>();
+  if (!row || Number(row.tid) <= 0) return null;
+  return { tid: Number(row.tid), pid: Number(row.pid), ok: Number(row.ok) };
+}
 
 /* ----------------------------- 身份与写入闸门 ----------------------------- */
 
@@ -346,6 +370,17 @@ export async function createThreadCore(
   // 积分闸门（负向规则会把余额扣成负数 → 拒绝发帖）
   const gate = await postCreditGate(core, viewer.uid, 1);
   if (gate) throw new AppError(Code.FORM_INSUFFICIENT_CREDITS, gate);
+
+  /* 发帖幂等（0037）：同一 clientToken 已落过主题 → 直接回放原 tid/pid。
+     覆盖三种重复来源：双击并发（后到者 INSERT 冲突后回查）、请求超时后用户重试、代理/客户端重放；
+     放在图片下载与匿名校验之前，重放不重复做下载/落盘。 */
+  const clientToken = normalizeClientToken(draft.clientToken);
+  if (clientToken) {
+    const existing = await findThreadByClientToken(deps.db, viewer.uid, clientToken);
+    if (existing) {
+      return { tid: existing.tid, pid: existing.pid, gain: '', pending: existing.ok === CheckStatus.PENDING };
+    }
+  }
   // 收费帖设置（仅 allowsell 组生效，未开启组静默忽略）
   const allowsell = Number(ctx.grouplist[viewer.gid]?.allowsell ?? 0) === 1;
   const rawBuy = Math.trunc(Number(draft.contentBuy ?? 0));
@@ -408,34 +443,48 @@ export async function createThreadCore(
   const lang = forumLangOf(ctx.forumlist, fid) || normalizeContentLang(draft.lang) || detectContentLang(`${subject} ${message}`);
   /* 匿名主题的 lastuid/lastusername 置 0/空：列表"最后回复"不显示楼主本人（否则即泄露作者）。
      真实 uid 仍保留在 uid 列，权限/积分/倒排/通知全部照旧。 */
-  const threadR = await deps.db
-    .prepare<{ tid: number }>(
-      'INSERT INTO bbs_thread (fid,uid,username,avatar,userip,subject,create_date,last_date,firstpid,lastpid,lastuid,lastusername,content_buy,content_buy_type,tags,image_urls,summary,anonymous,anon_name,anon_avatar,lang) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING tid',
-    )
-    .bind(
-      fid,
-      viewer.uid,
-      viewer.username,
-      viewer.avatar,
-      ip,
-      subject,
-      ts,
-      ts,
-      pid,
-      pid,
-      wantAnon ? 0 : viewer.uid,
-      wantAnon ? '' : viewer.username,
-      contentBuy,
-      contentBuyType,
-      tags,
-      imageUrls,
-      summary,
-      wantAnon ? 1 : 0,
-      anonName,
-      anonAvatar,
-      lang,
-    )
-    .first<{ tid: number }>();
+  let threadR: { tid: number } | null = null;
+  try {
+    threadR = await deps.db
+      .prepare<{ tid: number }>(
+        'INSERT INTO bbs_thread (fid,uid,username,avatar,userip,subject,create_date,last_date,firstpid,lastpid,lastuid,lastusername,content_buy,content_buy_type,tags,image_urls,summary,anonymous,anon_name,anon_avatar,lang,client_token) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING tid',
+      )
+      .bind(
+        fid,
+        viewer.uid,
+        viewer.username,
+        viewer.avatar,
+        ip,
+        subject,
+        ts,
+        ts,
+        pid,
+        pid,
+        wantAnon ? 0 : viewer.uid,
+        wantAnon ? '' : viewer.username,
+        contentBuy,
+        contentBuyType,
+        tags,
+        imageUrls,
+        summary,
+        wantAnon ? 1 : 0,
+        anonName,
+        anonAvatar,
+        lang,
+        clientToken,
+      )
+      .first<{ tid: number }>();
+  } catch (e) {
+    // 主题 INSERT 失败：先回滚孤儿首帖；若为幂等键唯一冲突（并发重复提交先落库）则回放已建主题
+    await deps.db.prepare('DELETE FROM bbs_post WHERE pid = ?').bind(pid).run().catch(() => undefined);
+    if (clientToken) {
+      const existing = await findThreadByClientToken(deps.db, viewer.uid, clientToken).catch(() => null);
+      if (existing) {
+        return { tid: existing.tid, pid: existing.pid, gain: '', pending: existing.ok === CheckStatus.PENDING };
+      }
+    }
+    throw e;
+  }
   const tid = Number(threadR?.tid ?? 0);
   if (!tid) {
     await deps.db.prepare('DELETE FROM bbs_post WHERE pid = ?').bind(pid).run(); // 回滚孤儿首帖

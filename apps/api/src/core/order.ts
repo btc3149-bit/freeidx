@@ -435,15 +435,20 @@ export async function demoteExpiredVip(
     .bind(ts, LEVEL_GROUP_MIN, limit)
     .all();
   const rows = res.results ?? [];
-  for (const r of rows) {
-    // UPDATE 复查 SELECT 全部条件（TOCTOU 防护）：SELECT 与 UPDATE 之间可能发生续费
+  if (rows.length) {
+    // 逐条 UPDATE 合进单次 D1 batch（1 子请求；原为 200 轮串行写，越过免费层 50 条上限）。
+    // 每条 UPDATE 仍复查全部条件（TOCTOU 防护）：SELECT 与 UPDATE 之间可能发生续费
     // （vip_expire_at 被顺延到未来）或管理员调组（gid < 100），此时绝不可降级。
-    await db
-      .prepare(
-        'UPDATE bbs_user SET gid = ?, vip_from_gid = 0 WHERE uid = ? AND vip_from_gid > 0 AND vip_expire_at > 0 AND vip_expire_at < ? AND gid >= ?',
-      )
-      .bind(Number(r.vip_from_gid), Number(r.uid), ts, LEVEL_GROUP_MIN)
-      .run();
+    await db.batch(
+      rows.map(
+        (r) =>
+          db
+            .prepare(
+              'UPDATE bbs_user SET gid = ?, vip_from_gid = 0 WHERE uid = ? AND vip_from_gid > 0 AND vip_expire_at > 0 AND vip_expire_at < ? AND gid >= ?',
+            )
+            .bind(Number(r.vip_from_gid), Number(r.uid), ts, LEVEL_GROUP_MIN) as unknown as Stmt,
+      ),
+    );
   }
   return rows.map((r) => ({ uid: Number(r.uid), fromGid: Number(r.vip_from_gid) }));
 }

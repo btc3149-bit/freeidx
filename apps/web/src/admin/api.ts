@@ -271,6 +271,13 @@ export const resetMaintR2 = (prefix: string) => apiSend<{ prefix: string }>('POS
  */
 export const postAdminToken = (password: string) => apiSend<{ uid: number }>('POST', '/api/auth/admin-token', { password });
 
+/**
+ * 后台会话探针（GET /api/admin/session）：adminGuard 已校验 admin_at + gid=1，通过才回 { ok: true }。
+ * 后台壳渲染骨架前先打这一枪——admin_at 缺失/过期时守卫直接 403 NO_PERMISSION（api 层转成强制重验态），
+ * 过期态下后台骨架（侧栏/顶栏/页面内容）一帧都不露出来。
+ */
+export const checkAdminSession = () => apiGet<{ ok: true }>('/api/admin/session');
+
 /** 本地扩展清单：name 是 manifest 的多语言 map，由前端按后台语言（setting.adminLang）取词 */
 export const getExtensions = () => apiGet<{ extensions: ExtensionRow[] }>('/api/admin/extensions');
 /** 详情含 config（明文回显）与 hasSecret/secretKeys（私钥只给布尔与键名，永不回显内容） */

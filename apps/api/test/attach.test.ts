@@ -117,7 +117,7 @@ describe('POST /api/attachments（base64）', () => {
     expect(((await res.json()) as { code: number }).code).toBe(Code.VALIDATION_ERROR);
   });
 
-  it('合法上传 → 写 R2 tmp/ + INSERT(status=0) + 预览 URL', async () => {
+  it('合法上传 → 写 R2 attach/YYYYmm（最终目录）+ INSERT(status=0) + 预览 URL', async () => {
     const r = makeEnv(baseRules());
     const res = await app.request('/api/attachments', {
       method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders() },
@@ -128,8 +128,9 @@ describe('POST /api/attachments（base64）', () => {
     expect(body.data.aid).toBe(42);
     expect(body.data.url).toBe('/api/attachments/42/preview');
     expect(body.data.status).toBe(0);
-    const tmpKeys = [...r.r2.store.keys()].filter((k) => /^tmp\/1_.+\.png$/.test(k));
-    expect(tmpKeys.length).toBe(1);
+    const attachKeys = [...r.r2.store.keys()].filter((k) => /^attach\/\d{6}\/.+\.png$/.test(k));
+    expect(attachKeys.length).toBe(1);
+    expect([...r.r2.store.keys()].some((k) => k.startsWith('tmp/'))).toBe(false);
   });
 
   it('名单外扩展名 → R2 key 前缀 `_ext` 防执行', async () => {
@@ -174,12 +175,12 @@ describe('GET /api/attachments/:aid/preview', () => {
     expect(res.headers.get('cache-control')).toBe('private, no-store');
   });
 
-  it('公开免费 + 游客可下 → public, max-age=86400（允许进 CDN）', async () => {
+  it('公开免费 + 游客可下 → public, max-age=31536000, immutable（允许进 CDN）', async () => {
     const r = makeEnv(withRules({ guestDown: 1 }));
     r.r2.store.set('attach/202410/x.png', { data: new TextEncoder().encode('binary'), contentType: 'image/png' });
     const res = await app.request('/api/attachments/42/preview', { headers: { cookie: 'sid=sessA' } }, r.env as never);
     expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toBe('public, max-age=86400');
+    expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
   });
 
   it('临时件非本人 → NO_PERMISSION', async () => {
@@ -302,6 +303,31 @@ describe('发帖关联 attachAids（§9.3 无 message 串替换）', () => {
     const upd = r.calls.find((c) => /UPDATE bbs_post SET images/.test(c.sql));
     expect(upd?.params).toEqual([1, 1, 100]);
   });
+
+  it('新上传件已在 attach/ 最终目录 → 关联只翻 DB，不读写 R2（省掉每图 3 次 R2 子请求）', async () => {
+    const rules = baseRules();
+    const assoc = rules.find((x) => /SELECT aid,filename,isimage FROM bbs_attach WHERE uid/.test(x.test.source));
+    const finalKey = 'attach/202612/finalabc.png';
+    if (assoc) assoc.rows = [{ aid: 9, filename: finalKey, isimage: 1 }];
+    rules.unshift(
+      { test: /INSERT INTO bbs_post/, first: { pid: 100 }, rows: [{ pid: 100 }] },
+      { test: /INSERT INTO bbs_thread/, first: { tid: 500 }, rows: [{ tid: 500 }] },
+      { test: /FROM bbs_thread WHERE tid = \?/, first: () => ({ fid: 1, closed: 0, top: 0, subject: '原标题', uid: 1, lastpid: 88 }) },
+      { test: /UPDATE bbs_|DELETE FROM bbs_post|DELETE FROM bbs_thread|INSERT INTO bbs_my/, rows: [] },
+    );
+    const r = makeEnv(rules);
+    r.r2.store.set(finalKey, { data: new TextEncoder().encode('PNG') });
+    const res = await app.request('/api/threads', {
+      method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({ fid: 1, subject: '已在最终目录', message: '<p>x</p>', doctype: 0, attachAids: [9] }),
+    }, r.env as never);
+    expect(((await res.json()) as { code: number }).code).toBe(Code.OK);
+    // 对象原地保留，key 不变
+    expect(r.r2.store.has(finalKey)).toBe(true);
+    expect([...r.r2.store.keys()]).toEqual([finalKey]);
+    const upd = r.calls.find((c) => /UPDATE bbs_attach SET tid = \?, pid = \?, filename = \?, status = 1/.test(c.sql));
+    expect(upd?.params && (upd.params[2] as string)).toBe(finalKey);
+  });
 });
 
 describe('GET /files/* 公共直链边缘缓存（Cache API 写穿，§7 读取屏障的 R2 挡板）', () => {
@@ -361,17 +387,26 @@ describe('GET /files/* 公共直链边缘缓存（Cache API 写穿，§7 读取�
     expect(fc.entries.size).toBe(2);
   });
 
-  it('带登录轨 Cookie（sid=）的请求绕开边缘缓存：每次直读 R2、不写公共条目', async () => {
+  it('登录态访客同样命中/回填公共直链缓存：R2 只读一次（公共前缀与 Cookie 无关）', async () => {
     const fc = installCaches();
     const r = makeEnv(baseRules());
+    let r2Gets = 0;
+    const origGet = r.r2.get.bind(r.r2);
+    r.r2.get = async (key: string) => {
+      r2Gets++;
+      return origGet(key);
+    };
     await r.r2.put('avatar/000/1.png', 'PNG', { httpMetadata: { contentType: 'image/png' } });
     const url = '/files/avatar/000/1.png?v=1700000001';
     const h = { cookie: 'sid=sessA; csrf=t' };
-    await getFile(url, r.env, h);
+    const res1 = await getFile(url, r.env, h);
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('x-edge-cache')).toBe('MISS');
     const res2 = await getFile(url, r.env, h);
-    expect(res2.headers.get('x-edge-cache')).toBeNull();
+    expect(res2.headers.get('x-edge-cache')).toBe('HIT');
     expect(res2.status).toBe(200);
-    expect(fc.entries.size).toBe(0);
+    expect(r2Gets).toBe(1);
+    expect(fc.entries.size).toBe(1);
   });
 
   it('白名单外前缀不缓存：attach/ 直链保持 404 且零条目（付费附件不可被公共缓存放大）', async () => {
@@ -391,9 +426,12 @@ describe('GET /files/* 公共直链边缘缓存（Cache API 写穿，§7 读取�
     await getFile(url, r.env);
     const res2 = await getFile(url, r.env);
     expect(res2.headers.get('x-edge-cache')).toBe('HIT');
-    // forum/ key 固定、会被覆盖重传 → filesProxy 对非 avatar 前缀只给 1 天，不得被洗成长缓存
+    // forum/ key 固定、会被覆盖重传；无 ?v= 版本号的直链只给 1 天，不得被洗成长缓存
     expect(res2.headers.get('cache-control')).toBe('public, max-age=86400');
-    expect(fc.entries.size).toBe(1);
+    // 带 ?v= 版本号的 icon_url 不可变，可长缓存
+    const vres = await getFile('/files/forum/8.png?v=1700000001', r.env);
+    expect(vres.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(fc.entries.size).toBe(2);
   });
 });
 
@@ -407,12 +445,13 @@ function webpHeader(): Uint8Array {
   return b;
 }
 
-function uploadForm(fileBytes: Uint8Array, thumb?: Uint8Array): FormData {
+function uploadForm(fileBytes: Uint8Array, thumb?: Uint8Array, medium?: Uint8Array): FormData {
   const fd = new FormData();
   fd.append('file', new Blob([fileBytes]), 'a.png');
   fd.append('name', 'a.png');
   fd.append('is_image', '1');
   if (thumb) fd.append('thumb', new Blob([thumb]), 'thumb.webp');
+  if (medium) fd.append('medium', new Blob([medium]), 'medium.webp');
   return fd;
 }
 
@@ -443,6 +482,64 @@ describe('列表缩略图', () => {
     expect(r.r2.store.has('attach/thumb/42.webp')).toBe(false);
   });
 
+  it('随上传落 attach/medium/{aid}.webp（正文中图），非 WebP 丢弃', async () => {
+    const r = makeEnv(baseRules());
+    const res = await app.request(
+      '/api/attachments',
+      { method: 'POST', headers: authHeaders(), body: uploadForm(new TextEncoder().encode('hello'), webpHeader(), webpHeader()) },
+      r.env as never,
+    );
+    expect(((await res.json()) as { code: number }).code).toBe(Code.OK);
+    const medium = r.r2.store.get('attach/medium/42.webp');
+    expect(medium).toBeTruthy();
+    expect(medium?.contentType).toBe('image/webp');
+
+    const r2 = makeEnv(baseRules());
+    const png = new Uint8Array(16);
+    png.set([0x89, 0x50, 0x4e, 0x47], 0);
+    const res2 = await app.request(
+      '/api/attachments',
+      { method: 'POST', headers: authHeaders(), body: uploadForm(new TextEncoder().encode('hello'), undefined, png) },
+      r2.env as never,
+    );
+    expect(((await res2.json()) as { code: number }).code).toBe(Code.OK);
+    expect(r2.r2.store.has('attach/medium/42.webp')).toBe(false);
+  });
+
+  it('预览 ?t=2：优先中图，缺失回退缩略图，再退原图', async () => {
+    // ① 有中图 → medium
+    const r1 = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
+    await r1.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
+    await r1.r2.put('attach/thumb/42.webp', 'THUMB', { httpMetadata: { contentType: 'image/webp' } });
+    await r1.r2.put('attach/medium/42.webp', 'MEDIUM', { httpMetadata: { contentType: 'image/webp' } });
+    const res1 = await app.request('/api/attachments/42/preview?t=2', { headers: authHeaders() }, r1.env as never);
+    expect(res1.status).toBe(200);
+    expect(res1.headers.get('content-type')).toBe('image/webp');
+    expect(await res1.text()).toBe('MEDIUM');
+
+    // ② 无中图（老附件）→ thumb
+    const r2 = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
+    await r2.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
+    await r2.r2.put('attach/thumb/42.webp', 'THUMB', { httpMetadata: { contentType: 'image/webp' } });
+    const res2 = await app.request('/api/attachments/42/preview?t=2', { headers: authHeaders() }, r2.env as never);
+    expect(res2.headers.get('content-type')).toBe('image/webp');
+    expect(await res2.text()).toBe('THUMB');
+
+    // ③ 两者都无 → 原图
+    const r3 = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
+    await r3.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
+    const res3 = await app.request('/api/attachments/42/preview?t=2', { headers: authHeaders() }, r3.env as never);
+    expect(res3.headers.get('content-type')).toBe('image/png');
+    expect(await res3.text()).toBe('ORIGINAL');
+  });
+
+  it('列表缩略图 &nb=1 缺失时返回 404（前端走占位图，不拉原图）', async () => {
+    const r = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
+    await r.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
+    const res = await app.request('/api/attachments/42/preview?t=1&nb=1', { headers: authHeaders() }, r.env as never);
+    expect(res.status).toBe(404);
+  });
+
   it('预览 ?t=1 命中缩略图 → image/webp', async () => {
     const r = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
     await r.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
@@ -471,13 +568,15 @@ describe('列表缩略图', () => {
     expect(await res.text()).toBe('ORIGINAL');
   });
 
-  it('删除附件时原件与缩略图一并清除', async () => {
+  it('删除附件时原件与缩略图、中图一并清除', async () => {
     const r = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
     await r.r2.put('attach/202410/x.png', 'ORIGINAL');
     await r.r2.put('attach/thumb/42.webp', 'THUMB');
+    await r.r2.put('attach/medium/42.webp', 'MEDIUM');
     const res = await app.request('/api/attachments/42', { method: 'DELETE', headers: authHeaders() }, r.env as never);
     expect(((await res.json()) as { code: number }).code).toBe(Code.OK);
     expect(r.r2.store.has('attach/202410/x.png')).toBe(false);
     expect(r.r2.store.has('attach/thumb/42.webp')).toBe(false);
+    expect(r.r2.store.has('attach/medium/42.webp')).toBe(false);
   });
 });

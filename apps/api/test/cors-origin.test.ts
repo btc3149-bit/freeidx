@@ -27,9 +27,11 @@ describe('CORS Origin 白名单（§20.4）', () => {
     expect(res.headers.get('access-control-allow-origin')).toBe(SITE);
   });
 
-  it('无 Origin（同源/curl）→ 回落请求域，不构成跨域暴露', async () => {
+  it('无 Origin（同源/curl）→ 不输出任何 CORS 头与 Vary，不构成跨域暴露', async () => {
     const res = await app.request(url('/api/health'), {}, env());
-    expect(res.headers.get('access-control-allow-origin')).toBe(SITE);
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+    expect(res.headers.get('access-control-allow-credentials')).toBeNull();
+    expect(res.headers.get('vary')).toBeNull();
   });
 
   it('OPTIONS 预检：恶意 Origin 同样不反射', async () => {
@@ -42,7 +44,7 @@ describe('CORS Origin 白名单（§20.4）', () => {
   });
 
   it('API 响应的 Vary 里 Origin 只出现一次（防重复挂载写成 "Origin, Origin"）', async () => {
-    const res = await app.request(url('/api/health'), {}, env());
+    const res = await app.request(url('/api/health'), { headers: { origin: SITE } }, env());
     const origins = (res.headers.get('vary') ?? '')
       .split(',')
       .map((s) => s.trim())

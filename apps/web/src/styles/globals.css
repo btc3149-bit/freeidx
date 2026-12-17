@@ -673,6 +673,13 @@ html {
   height: auto;
   border-radius: 4px;
 }
+/* 正文附件图走派生图（?t=2），点击打开原图 */
+.post-body img[data-fi-img] {
+  cursor: zoom-in;
+}
+.post-body a img[data-fi-img] {
+  cursor: pointer;
+}
 .post-body pre {
   background: #0f172a;
   color: #e2e8f0;

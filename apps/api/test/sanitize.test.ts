@@ -45,10 +45,14 @@ describe('危险内容剥离（DoD）', () => {
       '<iframe src=""></iframe>',
     );
   });
-  it('data URI 仅放行 data:image/png;base64 形态（pattern 尾无 "=" → 带 padding 亦拒绝，口径保留）', () => {
+  it('data URI 放行常见位图 base64（含 `=` padding 与 MIME 参数），SVG/百分号编码仍拒绝', () => {
     expect(xnHtmlSafe('<img src="data:image/png;base64,iVBORw0KGgo">')).toContain('data:image/png;base64,iVBORw0KGgo');
-    expect(xnHtmlSafe('<img src="data:image/png;base64,iVBORw0KGgo=">')).toBe('<img src="" />');
+    expect(xnHtmlSafe('<img src="data:image/png;base64,iVBORw0KGgo=">')).toContain('data:image/png;base64,iVBORw0KGgo=');
+    expect(xnHtmlSafe('<img src="data:image/jpeg;base64,/9j/4AAQ">')).toContain('data:image/jpeg;base64,/9j/4AAQ');
+    expect(xnHtmlSafe('<img src="data:image/webp;base64,UklGRg==">')).toContain('data:image/webp;base64,UklGRg==');
+    expect(xnHtmlSafe('<img src="data:image/png;charset=utf-8;base64,iVBORw0KGgo=">')).toContain('data:image/png;charset=utf-8;base64,iVBORw0KGgo=');
     expect(xnHtmlSafe('<img src="data:image/svg+xml;base64,PHN2Zz4">')).toBe('<img src="" />');
+    expect(xnHtmlSafe('<img src="data:image/png,%89PNG">')).toBe('<img src="" />');
   });
 });
 

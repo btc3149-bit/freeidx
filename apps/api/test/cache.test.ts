@@ -95,6 +95,17 @@ describe('三层缓存策略（§7 键表）', () => {
     expect(kvStore.size).toBe(0);
   });
 
+  it('delMany：批量失效一次清掉 L0 与 L2（不逐键发 N 条 D1 DELETE）', async () => {
+    const db2 = fakeD1({ firstRow: null }).db;
+    const cache = new Cache({ ...makeEnv().env, DB: db2 } as never, new D1b(db2 as never));
+    await cache.set('user:1', { uid: 1 });
+    await cache.set('user:2', { uid: 2 });
+    await cache.delMany(['user:1', 'user:2', 'user:2']);
+    expect(cache.l2Writes).toBe(2);
+    await expect(cache.get('user:1')).resolves.toBeNull();
+    await expect(cache.get('user:2')).resolves.toBeNull();
+  });
+
   it('KV 额度耗尽（get/put/delete 抛错）时 fail-soft：读按 miss、写删只告警，绝不抛给业务', async () => {
     const boom = {
       get: async () => {

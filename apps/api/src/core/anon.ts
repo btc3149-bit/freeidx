@@ -117,28 +117,27 @@ export async function loadAnonAuthor(
 ): Promise<AnonAuthor> {
   const name = anonNameOf({ anon_name: rawName });
   const ts = Math.floor(Date.now() / 1000);
-  const [user, counts, sess] = await Promise.all([
+  // 三条互不依赖的只读查询合并进单次 D1 batch（1 次子请求 / 1 轮往返，原为 3 个并行子请求）
+  const [rUser, rCounts, rSess] = await db.batch([
+    db.prepare('SELECT uid,gid,v FROM bbs_user WHERE username = ?').bind(name),
+    db.prepare(
+      `SELECT
+        (SELECT COUNT(*) FROM bbs_thread WHERE anonymous = 1 AND anon_name = ? AND ok = 1) AS anon_threads,
+        (SELECT COUNT(*) FROM bbs_post WHERE anonymous = 1 AND anon_name = ? AND isfirst = 0 AND ok = 1) AS anon_posts,
+        (SELECT COUNT(*) FROM bbs_thread WHERE anonymous = 0 AND uid = (SELECT uid FROM bbs_user WHERE username = ?) AND ok = 1) AS user_threads,
+        (SELECT COUNT(*) FROM bbs_post WHERE anonymous = 0 AND isfirst = 0 AND ok = 1 AND uid = (SELECT uid FROM bbs_user WHERE username = ?)) AS user_posts`,
+    ).bind(name, name, name, name),
     db
-      .prepare<{ uid: number; gid: number; v: string }>('SELECT uid,gid,v FROM bbs_user WHERE username = ?')
-      .bind(name)
-      .first<{ uid: number; gid: number; v: string }>(),
-    db
-      .prepare<{ anon_threads: number; anon_posts: number; user_threads: number; user_posts: number }>(
-        `SELECT
-          (SELECT COUNT(*) FROM bbs_thread WHERE anonymous = 1 AND anon_name = ? AND ok = 1) AS anon_threads,
-          (SELECT COUNT(*) FROM bbs_post WHERE anonymous = 1 AND anon_name = ? AND isfirst = 0 AND ok = 1) AS anon_posts,
-          (SELECT COUNT(*) FROM bbs_thread WHERE anonymous = 0 AND uid = (SELECT uid FROM bbs_user WHERE username = ?) AND ok = 1) AS user_threads,
-          (SELECT COUNT(*) FROM bbs_post WHERE anonymous = 0 AND isfirst = 0 AND ok = 1 AND uid = (SELECT uid FROM bbs_user WHERE username = ?)) AS user_posts`,
-      )
-      .bind(name, name, name, name)
-      .first<{ anon_threads: number; anon_posts: number; user_threads: number; user_posts: number }>(),
-    db
-      .prepare<{ last_date: number }>(
+      .prepare(
         'SELECT last_date FROM bbs_session WHERE uid = (SELECT uid FROM bbs_user WHERE username = ?) ORDER BY last_date DESC LIMIT 1',
       )
-      .bind(name)
-      .first<{ last_date: number }>(),
+      .bind(name),
   ]);
+  const user = (rUser?.results?.[0] ?? null) as { uid: number; gid: number; v: string } | null;
+  const counts = (rCounts?.results?.[0] ?? null) as
+    | { anon_threads: number; anon_posts: number; user_threads: number; user_posts: number }
+    | null;
+  const sess = (rSess?.results?.[0] ?? null) as { last_date: number } | null;
   const uid = user ? Number(user.uid) : 0;
   const gid = uid > 0 ? Number(user?.gid ?? 0) : 0;
   const v = uid > 0 ? String(user?.v ?? '0') : '0';

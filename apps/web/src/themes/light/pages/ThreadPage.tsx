@@ -1,7 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Code, PageSize, type FavoriterItem, type FrontKey, type HotPostsData, type PostItem, type ThreadDetail } from '@freeidx/shared';
+import { Code, PageSize, listableAttaches, type FavoriterItem, type FrontKey, type HotPostsData, type PostItem, type ThreadDetail } from '@freeidx/shared';
 import { ApiError, apiGet, checkAudit, createReply, deletePost, fetchPostReplies, fetchQuickReplyMessage, fmtDate, getThreadPaylist, modThreads, payThread, recycleThread, toggleFavorite, toggleLike, togglePostLike, updatePost } from '../../../lib/api';
 import { apiErrorMessage } from '../../../lib/errors';
 import { idParam, posInt } from '../../../lib/params';
@@ -14,6 +14,7 @@ import { InsertCode, useInsertCodes } from '../../../components/InsertCode';
 import { Pagination } from '../../../components/Pagination';
 import { PmButton } from '../../../components/PmButton';
 import { PostCard } from '../../../components/PostCard';
+import { PostHtml } from '../../../components/PostHtml';
 import { RelatedThreads } from '../../../components/RelatedThreads';
 import { ThreadSkeleton } from '../../../components/ThreadSkeleton';
 import { ThreadToc } from '../../../components/ThreadToc';
@@ -22,12 +23,10 @@ import { NotFoundPage } from './NotFoundPage';
 import { Turnstile, turnstileDisabled } from '../../../components/Turnstile';
 import { Alert, Breadcrumb, Button, Card, Modal, TagBadge, cx, inputCls } from '../../../components/ui';
 import { useReadUnread } from '../../../hooks/useReadUnread';
-import { LG_UP, useMediaQuery } from '../../../hooks/useMediaQuery';
 import { useAuth } from '../../../store/auth';
 import { useAuthModal } from '../../../store/authModal';
 import { useT, useGroupName, useForumName, useLocalizedSetting } from '../../../lib/i18n';
 import { useLight } from '../../../store/theme';
-import type { UserProfile } from './UserPage';
 
 type TranslateFn = (key: FrontKey, params?: Record<string, string | number>) => string;
 
@@ -102,10 +101,11 @@ function getTitleCls(th: { digest: number; closed: number }): string {
   return 'text-lg font-medium leading-snug text-foreground';
 }
 
-/** 附件区（首帖）：列表组外壳 + 共用附件行（AttachRows：免费图片预览，其余走下载端点强校验） */
+/** 附件区（首帖）：列表组外壳 + 共用附件行；仅列出非图片/视频的文件（图片/视频已内联展示，无文件时整块不渲染） */
 function Attaches({ post }: { post: PostItem }) {
   const t = useT();
-  if (!post.attaches?.length) return null;
+  const list = listableAttaches(post.attaches);
+  if (!list.length) return null;
   return (
     <div className="mt-5 overflow-hidden rounded-[5px] border border-zh-line bg-lt-soft">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zh-line px-4 py-2.5">
@@ -113,10 +113,10 @@ function Attaches({ post }: { post: PostItem }) {
           <Icon name="attachment" className="size-4 text-lt-grey" />
           <h4 className="text-sm font-medium">{t('attach_list')}</h4>
         </div>
-        <span className="text-xs text-lt-grey">{t('attach_count', { count: post.attaches.length })}</span>
+        <span className="text-xs text-lt-grey">{t('attach_count', { count: list.length })}</span>
       </div>
       <div className="p-2">
-        <AttachRows attaches={post.attaches} />
+        <AttachRows attaches={list} />
       </div>
     </div>
   );
@@ -445,28 +445,14 @@ export function ThreadPage() {
     enabled: light.hotLikePost && page === 1 && Boolean(d),
     staleTime: 30_000,
   });
-  const opUid = th?.uid ?? 0;
   /**
-   * 作者卡是右栏 `hidden ... lg:block`（≥992px 才渲染）的粘性卡片，窄屏下**一个字段都用不到**。
-   * 移动端是论坛主要流量，此前每个帖子页都白打一次 /api/users/:uid（1 个 RTT + 一次 D1 读，
-   * 含 session/follow 计数 4 个查询）。这里按视口能力关掉，桌面端行为完全不变；
-   * 窗口拉宽时 matchMedia 会变更 → 查询自动补发。
+   * 作者卡资料随详情一次下发（非匿名主题 `detail.author` / 匿名主题 `detail.anonAuthor`，两者同构且互斥），
+   * 不再为右栏作者卡单独请求 /api/users/:uid —— 原先每打开一帖就多 1 次 Worker 请求 + 5 条 D1 语句，
+   * 且移动端/未知身份时还要按视口或本地缓存兜底。展示名/头像仍沿用 thread 上的公开身份字段。
+   * 卡片 uid：匿名主题有同名注册用户时用其 uid（可跳主页/发私信），否则 0（不渲染跳转链接）。
    */
-  const isWide = useMediaQuery(LG_UP);
-  const author = useQuery({
-    queryKey: ['user', opUid],
-    queryFn: () => apiGet<UserProfile>(`/api/users/${opUid}`),
-    // 匿名主题（0035）：uid 已脱敏为 0，不请求用户资料（否则既 404 又暴露"有作者可查"）；
-    // 作者卡资料由详情响应的 anonAuthor（按匿名展示名聚合）提供，前端渲染同一张用户卡
-    enabled: Boolean(th) && isWide && !th?.anonymous,
-  });
-  const au = author.data;
-  /* 匿名主题（0035）：作者卡与正常用户同构 —— 展示名/头像沿用匿名身份（thread.username / avatar_auto），
-     资料与统计取 detail.anonAuthor（服务端按匿名展示名聚合：同名匿名帖累加，同用户名的注册用户一并归并，
-     所以同用户名时帖子数/主题数随之增加）。非匿名主题仍走 /api/users/:uid。
-     卡片 uid：有同名注册用户时用其 uid（可跳主页/发私信），否则 0（不渲染跳转链接）。 */
   const anonAuthor = d?.anonAuthor;
-  const cardAuthor = th?.anonymous ? anonAuthor : au;
+  const cardAuthor = th?.anonymous ? anonAuthor : d?.author;
   const cardUid = th?.anonymous ? (anonAuthor?.uid ?? 0) : (th?.uid ?? 0);
   const authorV = th?.anonymous ? (anonAuthor?.v ?? '0') : (th?.uv ?? '0');
 
@@ -1070,9 +1056,17 @@ export function ThreadPage() {
                   </div>
                 ) : (
                   <>
-                    <article
+                    <PostHtml
                       id="thread-first-post"
                       className="post-body break-words text-sm leading-[1.7]"
+                      html={renderPayHtml(op.messageFmt, {
+                        contentBuy: th.contentBuy,
+                        type: th.contentBuyType,
+                        purchased: d.purchased,
+                        tid,
+                        sitename: setting?.sitename || '319解说',
+                        t,
+                      })}
                       onClick={(e) => {
                         // 付费块内交互由事件委托处理（renderPayHtml 产出纯 HTML）：支付按钮开确认弹层、购买记录走 SPA 路由
                         const target = e.target as HTMLElement;
@@ -1087,16 +1081,6 @@ export function ThreadPage() {
                           setPaylistPage(1);
                           setPaylistOpen(true);
                         }
-                      }}
-                      dangerouslySetInnerHTML={{
-                        __html: renderPayHtml(op.messageFmt, {
-                          contentBuy: th.contentBuy,
-                          type: th.contentBuyType,
-                          purchased: d.purchased,
-                          tid,
-                          sitename: setting?.sitename || '319解说',
-                          t,
-                        }),
                       }}
                     />
                     {/* 标签行（idx_tag：样式取自 light 扩展定义表，可跳标签筛选） */}
@@ -1687,7 +1671,7 @@ export function ThreadPage() {
                       {fmtDate(replyHead.createDate)} · {t('landlord_label')}
                     </span>
                   </div>
-                  <div className="post-body mt-1 break-words text-sm leading-[1.7]" dangerouslySetInnerHTML={{ __html: replyHead.messageFmt }} />
+                  <PostHtml className="post-body mt-1 break-words text-sm leading-[1.7]" html={replyHead.messageFmt} />
                 </div>
               </div>
               {replyItems.length ? (
@@ -1730,7 +1714,7 @@ export function ThreadPage() {
                           </span>
                           <span className="shrink-0">{fmtDate(x.createDate)}</span>
                         </div>
-                        <div className="post-body mt-1 break-words text-sm leading-[1.7]" dangerouslySetInnerHTML={{ __html: x.messageFmt }} />
+                        <PostHtml className="post-body mt-1 break-words text-sm leading-[1.7]" html={x.messageFmt} />
                       </div>
                     </li>
                   ))}

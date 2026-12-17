@@ -5,8 +5,9 @@
  *   - 已登录但 gid≠1 → 无权限卡（回前台首页）；
  *   - bootstrap 未落地 → 居中占位（不先闪出后台骨架）。
  * 为什么这里直接登录就够了：POST /api/auth/login 在 gid=1 时一并下发 `admin_at` 双 Cookie
- * （apps/api/src/modules/auth/routes.ts → grant()），所以前台登录成功即带后台轨；
- * 已登录但 admin_at 过期（1h 闲置/改密吊销）仍由各页 ErrorState 就地唤起 AdminLoginModal。
+ * （apps/api/src/modules/auth/routes.ts → grant()），所以前台登录成功即带后台轨（旧的重验态同时清掉，
+ * 进骨架前由会话探针按新 Cookie 确认）；已登录但 admin_at 过期（1h 闲置/改密吊销）由 api 层统一转成
+ * 强制重验态（loginModal.reauth），AdminLayout 撤掉骨架、整屏只弹 AdminLoginModal。
  * 明文不出前端：store.signIn 内部做 md5 预哈希（§8.4），与前台登录同口径。
  */
 import { useState, type FormEvent, type ReactNode } from 'react';
@@ -16,6 +17,7 @@ import { apiErrorMessage } from '../lib/errors';
 import { Turnstile } from '../components/Turnstile';
 import { Icon } from '../components/icons';
 import { useAdminT } from './t';
+import { useAdminLoginModal } from './loginModal';
 import { Button, LinkButton, cx, inputCls } from './ui';
 import brandWordmark from '../assets/brand-wordmark.svg';
 
@@ -59,6 +61,9 @@ export function AdminLoginGate() {
     try {
       // 成功后 me 落 store → AdminLayout 重渲染：gid=1 立刻进骨架，其馀落无权限卡
       await signIn({ account: account.trim(), password, turnstileToken: token || undefined });
+      // 前台登录在 gid=1 时一并签发全新 admin_at（apps/api/src/modules/auth/routes.ts → grant()），
+      // 旧的重验态一并清掉；进骨架前由会话探针按新 Cookie 确认（正常一次通过）
+      useAdminLoginModal.getState().clearReauth();
     } catch (ex) {
       setErr(apiErrorMessage(ex));
     } finally {

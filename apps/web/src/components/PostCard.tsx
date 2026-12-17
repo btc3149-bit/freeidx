@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import type { PostItem } from '@freeidx/shared';
+import { listableAttaches, type PostItem } from '@freeidx/shared';
 import { fmtDate, fmtIp } from '../lib/api';
 import { useT } from '../lib/i18n';
 import { useLight } from '../store/theme';
@@ -10,6 +10,7 @@ import { Icon } from './icons';
 import { VBadge } from './VBadge';
 import type { ComposerChange } from './Composer';
 import { LazyComposer } from './ComposerAsync';
+import { PostHtml } from './PostHtml';
 
 /** 楼层操作图标（右侧灰图标，hover 变蓝） */
 const action =
@@ -40,6 +41,8 @@ export function PostCard(props: {
   onQuickAt?: (post: PostItem) => void;
 }) {
   const p = props.post;
+  /* 附件列表只列文件（图片/视频附件已内联展示，见 shared/attach.ts） */
+  const fileAttaches = listableAttaches(p.attaches);
   const t = useT();
   const light = useLight();
   const [editing, setEditing] = useState(false);
@@ -242,12 +245,12 @@ export function PostCard(props: {
             {err && <p className="mt-2 text-xs text-destructive">{err}</p>}
           </div>
         ) : (
-          <div className="post-body mt-1 break-words text-sm leading-[1.7]" dangerouslySetInnerHTML={{ __html: p.messageFmt }} />
+          <PostHtml className="post-body mt-1 break-words text-sm leading-[1.7]" html={p.messageFmt} />
         )}
 
-        {p.attaches && p.attaches.length > 0 && (
+        {fileAttaches.length > 0 && (
           <div className="mt-3 rounded-[4px] border border-zh-line p-2 text-xs">
-            <AttachRows attaches={p.attaches} />
+            <AttachRows attaches={fileAttaches} />
           </div>
         )}
         {/* 楼层操作区（post_func_position=1：正文/附件块之后右对齐） */}

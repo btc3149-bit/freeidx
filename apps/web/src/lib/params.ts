@@ -5,7 +5,12 @@
  * 这里的守卫保证返回值恒为「≥ min 的有限整数」。
  */
 export function posInt(v: string | number | null | undefined, fallback = 1, min = 1): number {
-  const n = Math.floor(Number(v));
+  // null/undefined/'' 必须先挡掉：Number(null) 与 Number('') 都是 0，
+  // 对 min=0 的调用方（如 nonNegInt(null, 首个版块 fid)）会静默返回 0 而不是回退默认值。
+  if (v == null) return fallback;
+  const s = typeof v === 'string' ? v.trim() : v;
+  if (s === '') return fallback;
+  const n = Math.floor(Number(s));
   return Number.isFinite(n) && n >= min ? n : fallback;
 }
 

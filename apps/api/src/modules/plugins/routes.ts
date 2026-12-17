@@ -13,6 +13,8 @@ import { Hono } from 'hono';
 import { Code } from '@freeidx/shared';
 import { AppError, ok } from '../../middleware/envelope';
 import { loadExtConfig } from '../../core/ext-store';
+import type { Cache } from '../../core/cache';
+import type { D1b } from '../../core/db';
 import { isEnabled, loadExtensionsState } from '../../core/extensions/registry';
 import { loadForumlist, loadGrouplist, loadViewer, makeAccessCtx } from '../../core/loaders';
 import { forumAccessUser } from '../../core/access';
@@ -22,6 +24,21 @@ import { loadRelatedConfig, queryRelatedThreads, relatedPlugin } from '../../ext
 import { isAnonymous } from '../../core/anon';
 import { INSERT_CODE_EXT_ID, INSERT_CODE_KEYS, QUICK_REPLY_EXT_ID, idxQuickReplyModule, idxInsertCodeModule } from '../../extensions/legacy-extensions';
 import { core, intParam, type ReadEnv } from '../shared';
+
+/**
+ * 八个注入位原始 HTML：插件停用/未配置返回 null（调用方按空串渲染）。
+ * 既供 GET /api/insert-codes，也供 SPA 壳页注入（window.__FI_INSERTS__）：
+ * 全站同值公开配置随壳页下发后，前端首帧即可同步拿到，不再让每个访客都发一次
+ * `/api/insert-codes`（线上实测 8 个字段全空，是一次纯浪费的 Worker 请求）。
+ */
+export async function loadInsertCodes(cache: Cache, db: D1b): Promise<Record<string, string> | null> {
+  const state = await loadExtensionsState(cache, db);
+  if (!isEnabled(idxInsertCodeModule.manifest, state)) return null;
+  const cfg = await loadExtConfig(cache, db, INSERT_CODE_EXT_ID);
+  return Object.fromEntries(
+    INSERT_CODE_KEYS.map((k) => [k, typeof cfg[k] === 'string' ? (cfg[k] as string) : '']),
+  );
+}
 
 export function pluginsRoutes(): Hono<ReadEnv> {
   const app = new Hono<ReadEnv>();
@@ -46,14 +63,9 @@ export function pluginsRoutes(): Hono<ReadEnv> {
   /** 八个注入位原始 HTML：键名为存储键（勿改名），未配置/停用一律空串 */
   app.get('/api/insert-codes', async (c) => {
     const { db, cache } = core(c);
-    const state = await loadExtensionsState(cache, db);
     const blank = Object.fromEntries(INSERT_CODE_KEYS.map((k) => [k, '']));
-    if (!isEnabled(idxInsertCodeModule.manifest, state)) {
-      return ok(c, 'ok', { data: blank });
-    }
-    const cfg = await loadExtConfig(cache, db, INSERT_CODE_EXT_ID);
-    const codes = Object.fromEntries(INSERT_CODE_KEYS.map((k) => [k, typeof cfg[k] === 'string' ? (cfg[k] as string) : '']));
-    return ok(c, 'ok', { data: codes });
+    const codes = await loadInsertCodes(cache, db);
+    return ok(c, 'ok', { data: codes ?? blank });
   });
 
   /**
