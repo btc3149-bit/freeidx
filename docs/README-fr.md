@@ -1,20 +1,38 @@
-# 319解说
+<p align="center">
+  <img src="images/logo.png" width="88" alt="319解说" />
+</p>
 
-[English](../README.md) · [简体中文](README-cn.md) · [繁體中文](README-zh-tw.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · **Français** · [Deutsch](README-de.md) · [Español](README-es.md) · [Русский](README-ru.md) · [ไทย](README-th.md)
+<h1 align="center">319解说</h1>
 
-**Un forum moderne, gratuit et open source, entièrement construit sur Cloudflare.**
+<p align="center">Un forum moderne, gratuit et open source, entièrement construit sur Cloudflare.</p>
 
-`Cloudflare Workers` · `React 19` · `Tailwind CSS 4` · `Hono` · `TypeScript` · `D1` · `KV` · `R2` · `i18n` · `AGPL-3.0`
+<p align="center">
+  <a href="../README.md">English</a> · <a href="README-cn.md">简体中文</a> · <a href="README-zh-tw.md">繁體中文</a> · <a href="README-ja.md">日本語</a> · <a href="README-ko.md">한국어</a> · <strong>Français</strong> · <a href="README-de.md">Deutsch</a> · <a href="README-es.md">Español</a> · <a href="README-ru.md">Русский</a> · <a href="README-th.md">ไทย</a>
+</p>
 
-[Fonctionnalités](#-fonctionnalités) · [Architecture](#️-architecture) · [Démarrage rapide](#-démarrage-rapide) · [Domaine personnalisé](#-configuration-du-domaine-personnalisé) · [Structure du dépôt](#-structure-du-dépôt)
+<p align="center">
+  <a href="https://github.com/btc3149-bit/freeidx/releases/latest"><img src="https://img.shields.io/github/v/release/btc3149-bit/freeidx?label=Derni%C3%A8re%20version&color=1767e8" alt="Dernière version" /></a>
+  <img src="https://img.shields.io/badge/Cloudflare-Workers-334155" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/React-19-334155" alt="React 19" />
+  <img src="https://img.shields.io/badge/Hono-4-334155" alt="Hono 4" />
+  <img src="https://img.shields.io/badge/TypeScript-5-334155" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/Storage-D1%20%7C%20KV%20%7C%20R2-334155" alt="D1 | KV | R2" />
+  <a href="https://github.com/btc3149-bit/freeidx/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-334155" alt="AGPL-3.0" /></a>
+  <a href="https://probrook.com"><img src="https://img.shields.io/badge/Site%20officiel-www.freeidx.com-1767e8" alt="Site officiel www.freeidx.com" /></a>
+</p>
 
-***
+<p align="center">
+  <a href="https://probrook.com">Site officiel</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx">GitHub</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/releases">Versions</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/issues">Signaler un problème</a>
+</p>
 
 Un forum basé sur Cloudflare Workers + D1 + KV + R2, prenant en charge les publications, les commentaires, le téléversement de pièces jointes, l'adhésion, l'indexation SEO, le multilinguisme, et plus encore.
 
 **💡 Fonctionne entièrement gratuitement** : le frontend et le backend sont déployés comme un unique projet Worker, les ressources statiques sont servies via Workers Assets, et D1/KV/R2 restent tous dans les limites de l'offre gratuite — zéro coût, zéro maintenance.
 
-***
+![Interface claire en français : page d'accueil du forum 319解说](images/home-fr.png)
 
 ## 🏗️ Architecture
 

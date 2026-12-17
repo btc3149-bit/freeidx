@@ -12,11 +12,22 @@ import type { Env } from '../../types/env';
 import { loadSetting } from '../../core/loaders';
 import { createApiT } from '../../core/i18n';
 import { getExtensions } from '../../core/extensions';
-import { escAttr } from '../../core/fmt';
+import { clipText } from '@freeidx/shared';
 import { anonNameOf, isAnonymous } from '../../core/anon';
 import { canonicalBaseFromSetting } from '../../core/site';
-import { getExecCtx, redactPaidBlocks, stripPaidMarkers, type ReadEnv } from '../shared';
-import { newPageMeta, renderFallbackHtml } from './core';
+import { getExecCtx, type ReadEnv } from '../shared';
+import {
+  SEO_HTML_MARK,
+  buildThreadArticleHtml,
+  enhancePrerenderImages,
+  firstAttachmentImage,
+  forumInfoOf,
+  newPageMeta,
+  renderFallbackHtml,
+  threadBodyHtml,
+  threadDescriptionOf,
+  threadTextOf,
+} from './core';
 
 interface SeoDeps {
   db: D1b;
@@ -38,6 +49,13 @@ interface ThreadSeoRow {
   /** 匿名发帖（0035）：SEO 静态页的作者署名改用匿名展示名 */
   anonymous?: number;
   anon_name?: string;
+  /** 所属版块 / 作者（面包屑版块链接、作者页链接；匿名帖 uid 不外露） */
+  fid?: number;
+  uid?: number;
+  /** 首帖摘要 / 列表图片组 / 最后回复时间（独立 description、首图 og:image、dateModified） */
+  summary?: string;
+  image_urls?: string;
+  last_date?: number;
 }
 
 /** R2 key：与分发侧 prerender 读取的 `seo/{tid}.html` 完全一致 */
@@ -55,7 +73,7 @@ export async function generateThreadSeoHtml(deps: SeoDeps, tid: number): Promise
     const [thRes, firstRes] = await db.batch([
       db
         .prepare(
-          'SELECT tid,subject,username,create_date,posts,views,ok,content_buy,anonymous,anon_name FROM bbs_thread WHERE tid = ?',
+          'SELECT tid,subject,username,create_date,posts,views,ok,content_buy,anonymous,anon_name,fid,uid,summary,image_urls,last_date FROM bbs_thread WHERE tid = ?',
         )
         .bind(tid) as unknown as Stmt,
       db
@@ -73,29 +91,52 @@ export async function generateThreadSeoHtml(deps: SeoDeps, tid: number): Promise
     // 写时定稿无请求上下文：主域名取后台「站点网址」优先，SITE_URL 兜底；都未配置则用相对路径
     const site = canonicalBaseFromSetting(setting, env);
     const canonical = `${site}/thread/${tid}`;
-    const meta = newPageMeta('thread', canonical, setting, { tid, seoTitle: th.subject, lastDate: th.create_date });
+    const paid = Number(th.content_buy) > 0;
+    const fmt = first?.message_fmt ?? '';
+    const forum = await forumInfoOf(cache, db, th.fid, setting.lang);
+    // 匿名主题的作者署名只用匿名展示名，不得把真实用户名烧进可公开抓取的静态页
+    const authorName = isAnonymous(th) ? anonNameOf(th) : th.username;
+    const authorUid = isAnonymous(th) ? 0 : Number(th.uid ?? 0) || 0;
+    const desc = threadDescriptionOf(fmt, paid, th.summary);
+    const text = threadTextOf(fmt, paid);
+    const meta = newPageMeta('thread', canonical, setting, {
+      tid,
+      seoTitle: th.subject,
+      lastDate: Number(th.last_date ?? th.create_date),
+      createdDate: Number(th.create_date),
+      ...(desc ? { description: desc } : {}),
+      ...(text ? { text: clipText(text, 2000) } : {}),
+      authorName,
+      authorUid,
+      replies: Number(th.posts) || 0,
+      ...(Number.isFinite(Number(th.views)) ? { views: Number(th.views) } : {}),
+      image: firstAttachmentImage(th.image_urls, fmt) || undefined,
+      forumId: forum?.id,
+      forumName: forum?.name,
+    });
 
     // 契约⑤：插件（seo）贡献 OG/JSON-LD/head 片段，核心保底 title/canonical 已在 renderFallbackHtml 输出
     const rt = await getExtensions(cache, db);
     await rt.bus.emit('render:head', meta);
 
-    const date = new Date(th.create_date * 1000).toISOString();
-    // 匿名主题的作者署名只用匿名展示名，不得把真实用户名烧进可公开抓取的静态页
-    const authorName = isAnonymous(th) ? anonNameOf(th) : th.username;
-    const body =
-      `<main><article><h1>${escAttr(th.subject)}</h1>` +
-      `<p>${escAttr(t('seo.author', { name: authorName }))} · <time datetime="${date}">${date.slice(0, 10)}</time>` +
-      ` · ${escAttr(t('seo.replies', { n: th.posts }))} · ${escAttr(t('seo.views', { n: th.views }))}</p>` +
-      // 静态页无购买态：付费主题剥离段内正文，免费主题仅去掉历史残留标记
-      `<div>${
-        Number(th.content_buy) > 0
-          ? redactPaidBlocks(first?.message_fmt ?? '')
-          : stripPaidMarkers(first?.message_fmt ?? '')
-      }</div></article>` +
-      (th.posts > 0 ? `<p><a href="${escAttr(`${site}/thread/${tid}/p/2`)}">${escAttr(t('seo.nextPage'))}</a></p>` : '') +
-      `</main>`;
+    // 静态页无购买态：付费主题剥离段内正文，免费主题仅去掉历史残留标记；正文图片走派生图 + alt 补全
+    const body = buildThreadArticleHtml({
+      tid,
+      subject: th.subject,
+      authorName,
+      authorUid,
+      createDate: Number(th.create_date),
+      posts: Number(th.posts) || 0,
+      ...(Number.isFinite(Number(th.views)) ? { views: Number(th.views) } : {}),
+      bodyHtml: enhancePrerenderImages(threadBodyHtml(fmt, paid), th.subject),
+      site,
+      t,
+      forumId: forum?.id,
+      forumName: forum?.name,
+    });
 
-    const html = renderFallbackHtml(meta, body);
+    // 版本标记打进 head 注释：预渲染分发只认带标记的产物，旧格式 R2 对象自动回落新模板串
+    const html = renderFallbackHtml(meta, body).replace('</head>', `${SEO_HTML_MARK}\n</head>`);
     await env.FILES.put(seoKey(tid), html, {
       httpMetadata: { contentType: 'text/html; charset=utf-8', cacheControl: 'public, max-age=3600' },
     });

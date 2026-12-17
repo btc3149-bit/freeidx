@@ -1,20 +1,38 @@
-# 319解说
+<p align="center">
+  <img src="images/logo.png" width="88" alt="319解说" />
+</p>
 
-[English](../README.md) · [简体中文](README-cn.md) · [繁體中文](README-zh-tw.md) · [日本語](README-ja.md) · **한국어** · [Français](README-fr.md) · [Deutsch](README-de.md) · [Español](README-es.md) · [Русский](README-ru.md) · [ไทย](README-th.md)
+<h1 align="center">319解说</h1>
 
-**Cloudflare만으로 구축된 무료 오픈소스 모던 포럼입니다.**
+<p align="center">Cloudflare만으로 구축된 무료 오픈소스 모던 포럼입니다.</p>
 
-`Cloudflare Workers` · `React 19` · `Tailwind CSS 4` · `Hono` · `TypeScript` · `D1` · `KV` · `R2` · `i18n` · `AGPL-3.0`
+<p align="center">
+  <a href="../README.md">English</a> · <a href="README-cn.md">简体中文</a> · <a href="README-zh-tw.md">繁體中文</a> · <a href="README-ja.md">日本語</a> · <strong>한국어</strong> · <a href="README-fr.md">Français</a> · <a href="README-de.md">Deutsch</a> · <a href="README-es.md">Español</a> · <a href="README-ru.md">Русский</a> · <a href="README-th.md">ไทย</a>
+</p>
 
-[주요 기능](#-주요-기능) · [아키텍처](#️-아키텍처) · [빠른 시작](#-빠른-시작) · [커스텀 도메인](#-커스텀-도메인-설정) · [저장소 구조](#-저장소-구조)
+<p align="center">
+  <a href="https://github.com/btc3149-bit/freeidx/releases/latest"><img src="https://img.shields.io/github/v/release/btc3149-bit/freeidx?label=%EC%B5%9C%EC%8B%A0%20%EB%A6%B4%EB%A6%AC%EC%8A%A4&color=1767e8" alt="최신 릴리스" /></a>
+  <img src="https://img.shields.io/badge/Cloudflare-Workers-334155" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/React-19-334155" alt="React 19" />
+  <img src="https://img.shields.io/badge/Hono-4-334155" alt="Hono 4" />
+  <img src="https://img.shields.io/badge/TypeScript-5-334155" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/Storage-D1%20%7C%20KV%20%7C%20R2-334155" alt="D1 | KV | R2" />
+  <a href="https://github.com/btc3149-bit/freeidx/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-334155" alt="AGPL-3.0" /></a>
+  <a href="https://probrook.com"><img src="https://img.shields.io/badge/%EA%B3%B5%EC%8B%9D%20%EC%82%AC%EC%9D%B4%ED%8A%B8-www.freeidx.com-1767e8" alt="공식 사이트 www.freeidx.com" /></a>
+</p>
 
-***
+<p align="center">
+  <a href="https://probrook.com">공식 사이트</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx">GitHub</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/releases">릴리스</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/issues">피드백</a>
+</p>
 
 Cloudflare Workers + D1 + KV + R2 기반의 포럼으로, 게시글, 댓글, 첨부파일 업로드, 멤버십, SEO 색인, 다국어 등을 지원합니다.
 
 **💡 완전 무료 운영**: 프런트엔드와 백엔드를 하나의 Worker 프로젝트로 배포하고, 정적 자산은 Workers Assets으로 서빙하며, D1/KV/R2는 모두 무료 티어 안에서 사용합니다 — 비용 제로, 운영 부담 제로.
 
-***
+![한국어 라이트 테마 화면: 319解说 포럼 홈](images/home-ko.png)
 
 ## 🏗️ 아키텍처
 

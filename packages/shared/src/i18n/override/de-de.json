@@ -550,6 +550,8 @@
   "anonymous_hint": "Nach dem Veröffentlichen werden Benutzername, Avatar und Profillink ausgeblendet; der Avatar wird zufällig erzeugt."
  },
  "admin": {
+  "setting_title_tagline": "Titel-Zusatz",
+  "setting_title_tagline_hint": "Wird nach dem Seitennamen angehängt und bildet den Browser-Titel „Seitenname – Zusatz“; wird für Browser-Tabs und Suchergebnis-Titel verwendet. Nur Kernbegriffe nennen, möglichst nicht mehr als 25 CJK-Zeichen oder 50 lateinische Zeichen. Leer lassen, um automatisch die Seitenbeschreibung zu kürzen.",
   "site_text_i18n_title": "{field} in mehreren Sprachen",
   "site_text_i18n_hint": "Zeigt den Inhalt in der aktuellen Sprache der Website; leere Sprachen verwenden den Standardinhalt.",
   "nav_item_name_i18n_title": "Menüpunktname in mehreren Sprachen",

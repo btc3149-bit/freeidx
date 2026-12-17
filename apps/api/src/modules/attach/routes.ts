@@ -374,10 +374,11 @@ async function previewAttachment(c: Ctx): Promise<Response> {
   }
   /**
    * 派生图分级（权限判定在上方已全部走完——读哪个对象都不改变可见性，故复用同一套闸门）：
-   *  - `?t=1`：列表缩略图（400px WebP），缺失默认回退原图；`&nb=1` 时缺失直接 404
-   *    （列表卡片用它触发 onError 占位图，避免把 500KB 原图塞进 100px 格子）；
-   *  - `?t=2`：正文图（优先 960px 中图 → 回退缩略图 → 回退原图；存量只有缩略图的帖子
-   *    自动用 400px WebP，历史无缩略图的老附件保持原图，行为只增不减）；
+   *  - `?t=1`：列表缩略图（400px WebP）；小尺寸图按新策略不生成缩略图，
+   *    这里回退到原尺寸压缩中图（仍有压缩收益），再回退原图；`&nb=1` 时缺失直接 404；
+   *  - `?t=2`：正文图（优先 1280px/原尺寸压缩中图 → 缺失时回退**原图**，不回退 400px 缩略图：
+   *    正文列的显示宽度约 800px，缩略图会被按原生 400px 宽渲染导致「图变小、看不清」；
+   *    老附件须经 backfill 脚本补齐中图后才会命中压缩版）；
    *  - 不带 `t`：原图（点击查看大图/下载派生源）。
    */
   const tier = c.req.query('t');
@@ -389,12 +390,6 @@ async function previewAttachment(c: Ctx): Promise<Response> {
     if (med) {
       payload = med;
       variant = 'medium';
-    } else {
-      const t1 = await bucketPayload(c, thumbKey(aid));
-      if (t1) {
-        payload = t1;
-        variant = 'thumb';
-      }
     }
   } else if (tier === '1') {
     const t1 = await bucketPayload(c, thumbKey(aid));
@@ -406,6 +401,12 @@ async function previewAttachment(c: Ctx): Promise<Response> {
         status: 404,
         headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
       });
+    } else {
+      const med = await bucketPayload(c, mediumKey(aid));
+      if (med) {
+        payload = med;
+        variant = 'medium';
+      }
     }
   }
   if (!payload) payload = await bucketPayload(c, a.filename);
@@ -423,8 +424,13 @@ async function previewAttachment(c: Ctx): Promise<Response> {
       // 派生图是转码后的 WebP，沿用原文件名会让「另存为」得到名不副实的扩展名
       'content-disposition': disposition('inline', derived ? `aid-${aid}.webp` : a.orgfilename || `aid-${aid}`),
       // 受限期件的响应不得进公共缓存（否则未购者可经边缘/浏览器缓存取到）；
-      // 公开附件按 aid 不可变（无覆盖写入口），长缓存 + immutable 避免回访反复重取
-      'cache-control': Number(a.status) === 1 && !gated ? 'public, max-age=31536000, immutable' : 'private, no-store',
+      // 派生图（按 aid 落盘后不变）长缓存 + immutable；原图回退保留 1 天，便于 backfill 后客户端尽快拿到压缩版。
+      'cache-control':
+        Number(a.status) === 1 && !gated
+          ? derived
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=86400'
+          : 'private, no-store',
     },
   });
 }

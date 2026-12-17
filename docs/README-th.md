@@ -1,20 +1,38 @@
-# 319解说
+<p align="center">
+  <img src="images/logo.png" width="88" alt="319解说" />
+</p>
 
-[English](../README.md) · [简体中文](README-cn.md) · [繁體中文](README-zh-tw.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Français](README-fr.md) · [Deutsch](README-de.md) · [Español](README-es.md) · [Русский](README-ru.md) · **ไทย**
+<h1 align="center">319解说</h1>
 
-**ฟอรัมโอเพนซอร์สสมัยใหม่ที่สร้างขึ้นบน Cloudflare ทั้งหมดโดยใช้งานฟรี**
+<p align="center">ฟอรัมโอเพนซอร์สสมัยใหม่ที่สร้างขึ้นบน Cloudflare ทั้งหมดโดยใช้งานฟรี</p>
 
-`Cloudflare Workers` · `React 19` · `Tailwind CSS 4` · `Hono` · `TypeScript` · `D1` · `KV` · `R2` · `i18n` · `AGPL-3.0`
+<p align="center">
+  <a href="../README.md">English</a> · <a href="README-cn.md">简体中文</a> · <a href="README-zh-tw.md">繁體中文</a> · <a href="README-ja.md">日本語</a> · <a href="README-ko.md">한국어</a> · <a href="README-fr.md">Français</a> · <a href="README-de.md">Deutsch</a> · <a href="README-es.md">Español</a> · <a href="README-ru.md">Русский</a> · <strong>ไทย</strong>
+</p>
 
-[ฟีเจอร์](#-ฟีเจอร์) · [สถาปัตยกรรม](#️-สถาปัตยกรรม) · [เริ่มต้นอย่างรวดเร็ว](#-เริ่มต้นอย่างรวดเร็ว) · [Custom Domain](#-การกำหนดค่า-custom-domain) · [โครงสร้าง Repository](#-โครงสร้าง-repository)
+<p align="center">
+  <a href="https://github.com/btc3149-bit/freeidx/releases/latest"><img src="https://img.shields.io/github/v/release/btc3149-bit/freeidx?label=%E0%B9%80%E0%B8%A7%E0%B8%AD%E0%B8%A3%E0%B9%8C%E0%B8%8A%E0%B8%B1%E0%B8%99%E0%B8%A5%E0%B9%88%E0%B8%B2%E0%B8%AA%E0%B8%B8%E0%B8%94&color=1767e8" alt="เวอร์ชันล่าสุด" /></a>
+  <img src="https://img.shields.io/badge/Cloudflare-Workers-334155" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/React-19-334155" alt="React 19" />
+  <img src="https://img.shields.io/badge/Hono-4-334155" alt="Hono 4" />
+  <img src="https://img.shields.io/badge/TypeScript-5-334155" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/Storage-D1%20%7C%20KV%20%7C%20R2-334155" alt="D1 | KV | R2" />
+  <a href="https://github.com/btc3149-bit/freeidx/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-334155" alt="AGPL-3.0" /></a>
+  <a href="https://probrook.com"><img src="https://img.shields.io/badge/%E0%B9%80%E0%B8%A7%E0%B9%87%E0%B8%9A%E0%B9%84%E0%B8%8B%E0%B8%95%E0%B9%8C%E0%B8%97%E0%B8%B2%E0%B8%87%E0%B8%81%E0%B8%B2%E0%B8%A3-www.freeidx.com-1767e8" alt="เว็บไซต์ทางการ www.freeidx.com" /></a>
+</p>
 
-***
+<p align="center">
+  <a href="https://probrook.com">เว็บไซต์ทางการ</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx">GitHub</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/releases">การเผยแพร่</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/issues">ข้อเสนอแนะ</a>
+</p>
 
 ฟอรัมที่สร้างบนพื้นฐานของ Cloudflare Workers + D1 + KV + R2 รองรับทั้งการโพสต์ ความคิดเห็น การอัปโหลดไฟล์แนบ ระบบสมาชิก การจัดทำดัชนี SEO รองรับหลายภาษา และอื่น ๆ อีกมากมาย
 
 **💡 ใช้งานได้ฟรีทั้งหมด**: ฝั่ง frontend และ backend ถูก deploy เป็นโปรเจกต์ Worker เดียว ไฟล์ static ให้บริการผ่าน Workers Assets ส่วน D1/KV/R2 ทั้งหมดอยู่ภายในขอบเขต free tier — ไม่มีค่าใช้จ่าย ไม่ต้องดูแลระบบ
 
-***
+![อินเทอร์เฟซภาษาไทยธีมสว่าง: หน้าหลักฟอรัม 319解说](images/home-th.png)
 
 ## 🏗️ สถาปัตยกรรม
 

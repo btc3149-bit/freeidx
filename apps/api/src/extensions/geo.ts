@@ -13,7 +13,7 @@ import { forumListAccessFilter } from '../core/access';
 import type { D1b } from '../core/db';
 import type { Cache } from '../core/cache';
 import { SHARED_UA, edgeLookup, edgeStore, isPersonalRequest, maybeCtx } from '../core/cache/edge';
-import { localizedSetting, type ExtSchema } from '@freeidx/shared';
+import { localizedSetting, plainText, clipText, type ExtSchema } from '@freeidx/shared';
 import type { ExtensionApi, ExtensionModule } from '../core/extensions/registry';
 import { L } from '../core/i18n';
 import { POLICY_CRAWLERS, matchPolicyCrawler, type PolicyCrawler } from '../core/crawler';
@@ -223,11 +223,25 @@ function isDeniedEntry(aiBots: unknown, entry: PolicyCrawler): boolean {
   return false;
 }
 
+/**
+ * 放行的 AI 爬虫分组里附带的敏感路径规则：具体 User-agent 分组会整体覆盖 `*` 组，
+ * 只写 `Allow: /` 会让这些爬虫摸到 /admin、/api/ 等（原实现如此）；这里与核心基线同口径补齐。
+ * 图片路径放行：og:image / 引用缩略图都在 /api/attachments/ 下（长路径 Allow 优先于 /api/ 的 Disallow）。
+ */
+export const AI_ALLOW_EXTRA_RULES = [
+  'Disallow: /admin',
+  'Disallow: /api/',
+  'Allow: /api/attachments/',
+  'Disallow: /search',
+];
+
 /** robots 片段：每 bot 一条 `User-agent` + Allow/Disallow，默认允许（config.aiBots[bot]==='deny' 才关） */
 export function aiCrawlerRobots(aiBots: Record<string, unknown>): string[] {
   const lines: string[] = [];
   for (const entry of POLICY_CRAWLERS) {
-    lines.push(`User-agent: ${entry.label}`, isDeniedEntry(aiBots, entry) ? 'Disallow: /' : 'Allow: /');
+    const denied = isDeniedEntry(aiBots, entry);
+    lines.push(`User-agent: ${entry.label}`, denied ? 'Disallow: /' : 'Allow: /');
+    if (!denied) lines.push(...AI_ALLOW_EXTRA_RULES);
   }
   return lines;
 }
@@ -267,6 +281,12 @@ function makeLlmsHandler(contentLicense: string) {
         'SELECT tid,subject FROM bbs_thread WHERE digest > 0 AND ok = 1 ORDER BY digest DESC, tid DESC LIMIT 100',
       )
       .all();
+    /* GEO：近期主题（带摘要）——只列精华会让 llms.txt 对绝大多数内容失明，AI 引擎需另抓页面才能发现 */
+    const recent = await db
+      .prepare<{ tid: number; subject: string; summary?: string }>(
+        'SELECT tid,subject,summary FROM bbs_thread WHERE ok = 1 ORDER BY last_date DESC LIMIT 50',
+      )
+      .all();
 
     /* 站点名称/介绍支持多语言：llms.txt 固定按站点语言取词 */
     const site = localizedSetting(setting, setting.lang);
@@ -285,6 +305,17 @@ function makeLlmsHandler(contentLicense: string) {
       out.push(`- [${esc(t.subject)}](${base}/thread/${t.tid})`);
     }
     out.push('');
+
+    const digestIds = new Set(digest.results.map((t2) => Number(t2.tid)));
+    const recentRows = recent.results.filter((r2) => !digestIds.has(Number(r2.tid)));
+    if (recentRows.length) {
+      out.push('## Recent threads', '');
+      for (const r2 of recentRows) {
+        const excerpt = clipText(plainText(r2.summary ?? ''), 100);
+        out.push(`- [${esc(r2.subject)}](${base}/thread/${r2.tid})${excerpt ? `: ${esc(excerpt)}` : ''}`);
+      }
+      out.push('');
+    }
 
     out.push('## Content License', '');
     out.push(

@@ -25,6 +25,7 @@ const EDITABLE: readonly string[] = [
   'url',
   'kw',
   'desc',
+  'title_tagline',
   'runlevel',
   'runlevel_reason',
   'user_create_on',
@@ -50,11 +51,12 @@ const EDITABLE: readonly string[] = [
   'nav',
   /* 内容语言分区模式（0=关闭 1=开启默认全部 2=开启默认跟随界面语言） */
   'content_lang',
-  /* 基础设置五个文本的多语言覆盖（sitename/brief/kw/desc/runlevel_reason；值为 locale → 文本 对象） */
+  /* 基础设置六个文本的多语言覆盖（sitename/brief/kw/desc/title_tagline/runlevel_reason；值为 locale → 文本 对象） */
   'sitename_i18n',
   'brief_i18n',
   'kw_i18n',
   'desc_i18n',
+  'title_tagline_i18n',
   'runlevel_reason_i18n',
 ];
 
@@ -64,6 +66,7 @@ const I18N_KEYS = new Set([
   'brief_i18n',
   'kw_i18n',
   'desc_i18n',
+  'title_tagline_i18n',
   'runlevel_reason_i18n',
 ]);
 

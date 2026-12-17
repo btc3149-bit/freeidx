@@ -54,6 +54,10 @@ export interface PageMeta {
   description: string;
   /** 站点语言（setting.lang），核心保底渲染 <html lang> 用 */
   lang?: string;
+  /** 站点名（纯文本 sitename）：og:site_name / publisher / 面包屑去后缀用 */
+  siteName?: string;
+  /** 站点 Logo 绝对 URL（后台已配置 logo_url 时） */
+  siteLogo?: string;
   noindex?: boolean;
   /** 各插件贡献的 head 片段，核心有序合并（title/canonical 冲突时核心保底优先） */
   head: string[];
@@ -68,6 +72,25 @@ export interface PageMeta {
     seoKeywords?: string;
     lastDate?: number;
     digest?: number;
+    /** 页面独立 description（主题首帖摘要 / 版块简介等纯文本），缺省回落站点描述 */
+    description?: string;
+    /** 主题正文纯文本（付费段已剥离），供 DiscussionForumPosting.text */
+    text?: string;
+    /** 主题首帖作者展示名（匿名帖为匿名展示名）与作者 uid（0 = 不链接） */
+    authorName?: string;
+    authorUid?: number;
+    /** 主题回复数 / 查看数（interactionStatistic / commentCount） */
+    replies?: number;
+    views?: number;
+    /** 首帖发布时间（秒）；lastDate 同时作为更新时间 dateModified */
+    createdDate?: number;
+    /** 主题首图绝对 URL（og:image / JSON-LD image） */
+    image?: string;
+    /** 主题所属版块 */
+    forumId?: number;
+    forumName?: string;
+    /** 列表页条目（版块 CollectionPage / ItemList） */
+    items?: { name: string; url: string }[];
   };
 }
 

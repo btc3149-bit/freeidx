@@ -881,12 +881,12 @@ export function fmtDay(ts: number): string {
 }
 
 /**
- * 列表缩略图地址：只对本站附件预览加 `?t=1&nb=1`——服务端优先返回 400px WebP；
- * 缺失缩略图（存量外链转存图）返回 404，由 <img onError> 换成占位图，绝不再把 500KB 原图塞进
- * 100px 格子。外链图片与其它来源原样返回，不给第三方 URL 加查询串。
+ * 列表缩略图地址：只对本站附件预览加 `?t=1`——服务端优先返回 400px WebP，
+ * 缺失缩略图（历史外链转存图）自动回退原图，保证首页图片始终可见；
+ * 跑过 backfill 后即返回轻量 WebP。外链图片与其它来源原样返回，不加查询串。
  */
 export function threadThumbSrc(src: string): string {
-  return /^\/api\/attachments\/\d+\/preview$/.test(src) ? `${src}?t=1&nb=1` : src;
+  return /^\/api\/attachments\/\d+\/preview$/.test(src) ? `${src}?t=1&v=2` : src;
 }
 
 /** 头像直链：avatar/{uid 补 9 位取前 3 段}/{uid}.png?v={avatar}；v=0 表示未设头像 */

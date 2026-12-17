@@ -37,7 +37,7 @@ function envFor(kv: Record<string, { v: string }>) {
     { test: /FROM bbs_forum ORDER BY/, rows: [FORUM_OPEN] },
     { test: /bbs_forum_access/, rows: [] },
     { test: /digest > 0/, rows: [{ tid: 7, subject: '精华帖' }] },
-    { test: /FROM bbs_thread ORDER BY last_date DESC LIMIT 1000/, rows: [] },
+    { test: /FROM bbs_thread WHERE ok = 1 ORDER BY last_date DESC LIMIT 1000/, rows: [] },
     { test: /FROM bbs_thread ORDER BY last_date DESC LIMIT 50/, rows: [] },
     // 索引页预渲染（「Bytespider 默认仍给正文」用例）：真实 SQL 带 WHERE ok = 1，
     // 上面两条泛化规则都不含该子句故从不匹配，这里补一条精确的

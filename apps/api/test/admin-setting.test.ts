@@ -133,6 +133,40 @@ describe('站点设置后台（T3-4 DoD）', () => {
     expect((await jsonOf(res)).code).toBe(Code.VALIDATION_ERROR);
   });
 
+  it('PUT title_tagline / title_tagline_i18n：定位短语与多语言映射写入 setting（不支持的 locale 丢弃，空映射删除）', async () => {
+    const { env, calls } = makeEnv(rules());
+    const res = await app.request(
+      '/api/admin/setting',
+      {
+        method: 'PUT',
+        headers: { cookie: `admin_at=${await token()}; csrf=t`, 'content-type': 'application/json', 'x-csrf-token': 't' },
+        body: JSON.stringify({
+          title_tagline: '免费领取 AI 大模型 Token、服务器、域名',
+          title_tagline_i18n: { 'zh-cn': '中文定位', 'en-us': 'Free AI model tokens', 'xx-xx': 'nope' },
+        }),
+      },
+      env as never,
+    );
+    expect((await jsonOf(res)).code).toBe(Code.OK);
+    const written = JSON.parse(String(calls.find((c) => /REPLACE INTO bbs_kv/.test(c.sql))?.params[1])) as Record<string, unknown>;
+    expect(written.title_tagline).toBe('免费领取 AI 大模型 Token、服务器、域名');
+    expect(written.title_tagline_i18n).toEqual({ 'zh-cn': '中文定位', 'en-us': 'Free AI model tokens' });
+
+    // 多语言映射全空 → 删除该键（回退主字段）
+    const clear = makeEnv(rules());
+    await app.request(
+      '/api/admin/setting',
+      {
+        method: 'PUT',
+        headers: { cookie: `admin_at=${await token()}; csrf=t`, 'content-type': 'application/json', 'x-csrf-token': 't' },
+        body: JSON.stringify({ title_tagline_i18n: {} }),
+      },
+      clear.env as never,
+    );
+    const cleared = JSON.parse(String(clear.calls.find((c) => /REPLACE INTO bbs_kv/.test(c.sql))?.params[1])) as Record<string, unknown>;
+    expect(cleared.title_tagline_i18n).toBeUndefined();
+  });
+
   it('PUT：runlevel 越界 → VALIDATION_ERROR', async () => {
     const { env, calls } = makeEnv(rules());
     const res = await app.request(

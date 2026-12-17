@@ -108,8 +108,8 @@ export const attachKey = (ym: string, ext: string): string => `attach/${ym}/${ra
 /** 缩略图体积上限：400px 长边 WebP 实测 15~35KB，留一倍余量 */
 export const ATTACH_THUMB_MAX_BYTES = 65_536;
 
-/** 正文中图体积上限：960px 长边 WebP 实测 30~150KB，留一倍余量 */
-export const ATTACH_MEDIUM_MAX_BYTES = 300_000;
+/** 正文中图体积上限：1280px 长边 WebP 实测 60~250KB，留一倍余量 */
+export const ATTACH_MEDIUM_MAX_BYTES = 400_000;
 
 /** 缩略图 R2 key：attach/thumb/{aid}.webp（列表 100px 格 / 移动端正文图） */
 export const thumbKey = (aid: number): string => `attach/thumb/${aid}.webp`;

@@ -550,6 +550,8 @@
   "anonymous_hint": "Après publication, votre nom d’utilisateur, votre avatar et le lien vers votre profil sont masqués ; l’avatar est généré aléatoirement."
  },
  "admin": {
+  "setting_title_tagline": "Accroche du titre",
+  "setting_title_tagline_hint": "Ajoutée après le nom du site pour former le titre du navigateur « Nom du site - accroche » ; utilisée pour les onglets et les titres des résultats de recherche. N’indiquez que les mots-clés essentiels, idéalement moins de 25 caractères CJK ou 50 caractères latins. Laissez vide pour tronquer automatiquement la description du site.",
   "site_text_i18n_title": "{field} en plusieurs langues",
   "site_text_i18n_hint": "Affiche le contenu correspondant à la langue actuelle du site ; les langues vides utilisent le contenu par défaut.",
   "nav_item_name_i18n_title": "Nom du lien de navigation en plusieurs langues",

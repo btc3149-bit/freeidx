@@ -1,20 +1,38 @@
-# 319解说
+<p align="center">
+  <img src="images/logo.png" width="88" alt="319解说" />
+</p>
 
-[English](../README.md) · [简体中文](README-cn.md) · [繁體中文](README-zh-tw.md) · [日本語](README-ja.md) · [한국어](README-ko.md) · [Français](README-fr.md) · [Deutsch](README-de.md) · [Español](README-es.md) · **Русский** · [ไทย](README-th.md)
+<h1 align="center">319解说</h1>
 
-**Бесплатный современный форум с открытым исходным кодом, целиком построенный на Cloudflare.**
+<p align="center">Бесплатный современный форум с открытым исходным кодом, целиком построенный на Cloudflare.</p>
 
-`Cloudflare Workers` · `React 19` · `Tailwind CSS 4` · `Hono` · `TypeScript` · `D1` · `KV` · `R2` · `i18n` · `AGPL-3.0`
+<p align="center">
+  <a href="../README.md">English</a> · <a href="README-cn.md">简体中文</a> · <a href="README-zh-tw.md">繁體中文</a> · <a href="README-ja.md">日本語</a> · <a href="README-ko.md">한국어</a> · <a href="README-fr.md">Français</a> · <a href="README-de.md">Deutsch</a> · <a href="README-es.md">Español</a> · <strong>Русский</strong> · <a href="README-th.md">ไทย</a>
+</p>
 
-[Возможности](#-возможности) · [Архитектура](#️-архитектура) · [Быстрый старт](#-быстрый-старт) · [Собственный домен](#-настройка-собственного-домена) · [Структура репозитория](#-структура-репозитория)
+<p align="center">
+  <a href="https://github.com/btc3149-bit/freeidx/releases/latest"><img src="https://img.shields.io/github/v/release/btc3149-bit/freeidx?label=%D0%9F%D0%BE%D1%81%D0%BB%D0%B5%D0%B4%D0%BD%D0%B8%D0%B9%20%D1%80%D0%B5%D0%BB%D0%B8%D0%B7&color=1767e8" alt="Последний релиз" /></a>
+  <img src="https://img.shields.io/badge/Cloudflare-Workers-334155" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/React-19-334155" alt="React 19" />
+  <img src="https://img.shields.io/badge/Hono-4-334155" alt="Hono 4" />
+  <img src="https://img.shields.io/badge/TypeScript-5-334155" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/Storage-D1%20%7C%20KV%20%7C%20R2-334155" alt="D1 | KV | R2" />
+  <a href="https://github.com/btc3149-bit/freeidx/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-334155" alt="AGPL-3.0" /></a>
+  <a href="https://probrook.com"><img src="https://img.shields.io/badge/%D0%9E%D1%84%D0%B8%D1%86%D0%B8%D0%B0%D0%BB%D1%8C%D0%BD%D1%8B%D0%B9%20%D1%81%D0%B0%D0%B9%D1%82-www.freeidx.com-1767e8" alt="Официальный сайт www.freeidx.com" /></a>
+</p>
 
-***
+<p align="center">
+  <a href="https://probrook.com">Официальный сайт</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx">GitHub</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/releases">Релизы</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/issues">Обратная связь</a>
+</p>
 
 Форум на базе Cloudflare Workers + D1 + KV + R2 с поддержкой постов, комментариев, загрузки вложений, платного членства, SEO-индексации, мультиязычности и многого другого.
 
 **💡 Работает полностью бесплатно**: фронтенд и бэкенд развёртываются как единый Worker-проект, статические файлы отдаются через Workers Assets, а D1/KV/R2 остаются в рамках бесплатного тарифа — нулевая стоимость, нулевое обслуживание.
 
-***
+![Светлый интерфейс на русском: главная страница форума 319解说](images/home-ru.png)
 
 ## 🏗️ Архитектура
 

@@ -550,6 +550,8 @@
   "anonymous_hint": "发帖后不显示您的用户名、头像和主页入口，头像随机生成"
  },
  "admin": {
+  "setting_title_tagline": "标题定位短语",
+  "setting_title_tagline_hint": "拼在站点名称后面组成浏览器标题「站点名称 - 定位短语」，用于浏览器标签页和搜索结果标题。只写核心关键词，建议不超过 25 个汉字或 50 个字符；留空则自动截取站点描述",
   "site_text_i18n_title": "{field}多语言",
   "site_text_i18n_hint": "按站点当前语言自动显示对应内容；未填写的语言回退到默认内容。",
   "nav_item_name_i18n_title": "导航项名称多语言",

@@ -53,9 +53,10 @@ function rules(): SqlRule[] {
     { test: /FROM bbs_post WHERE tid = \?/, rows: [] },
     { test: /FROM bbs_thread ORDER BY last_date DESC LIMIT 50/, rows: [{ tid: 2, subject: '你好世界' }] },
     // sitemap.xml 的主题清单（全站最大的单条扫描：1000 行）
-    { test: /FROM bbs_thread WHERE ok = 1 ORDER BY last_date DESC LIMIT 1000/, rows: [{ tid: 2, last_date: 1700000002 }] },
-    // llms.txt 的精华主题清单
+    { test: /FROM bbs_thread WHERE ok = 1 ORDER BY last_date DESC LIMIT 1000/, rows: [{ tid: 2, fid: 1, last_date: 1700000002 }] },
+    // llms.txt 的精华主题清单 / 近期主题清单
     { test: /FROM bbs_thread WHERE digest > 0/, rows: [{ tid: 2, subject: '你好世界' }] },
+    { test: /FROM bbs_thread WHERE ok = 1 ORDER BY last_date DESC LIMIT 50/, rows: [] },
     /* 右栏用户榜（/api/rank/users）：公共只读，无 viewer 维度 */
     { test: /FROM bbs_user WHERE ok = 1 AND uid > 0 ORDER BY uid DESC/, rows: [{ uid: 1, username: 'admin', avatar: 0 }] },
     { test: /bbs_cache/, first: null },
@@ -320,7 +321,7 @@ describe('边缘缓存：公共图片（附件预览）', () => {
     await first.env.FILES.put('attach/202410/x.png', 'IMG', { httpMetadata: { contentType: 'image/png' } });
     const a = await hit('/api/attachments/42/preview', {}, first as never);
     expect(a.res.headers.get('x-edge-cache')).toBe('MISS');
-    expect(a.res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(a.res.headers.get('cache-control')).toBe('public, max-age=86400');
 
     expect(freshEntries().length).toBe(1);
     const [key, stored] = Array.from(edge.entries.entries())[0]!;
@@ -328,11 +329,11 @@ describe('边缘缓存：公共图片（附件预览）', () => {
     expect(key).toContain('fi-ua=human');
     expect(key).not.toContain('fi-lang');
     // 副本保留源头 max-age（浏览器命中边缘后仍按 1 天缓存，不能退化成每次刷新都回源）
-    expect(new Headers(stored.headers).get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(new Headers(stored.headers).get('cache-control')).toBe('public, max-age=86400');
 
     const second = await hit('/api/attachments/42/preview', { 'accept-language': 'en-US,en;q=0.9' }, attachEnv() as never);
     expect(second.res.headers.get('x-edge-cache')).toBe('HIT');
-    expect(second.res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(second.res.headers.get('cache-control')).toBe('public, max-age=86400');
     expect(second.source.calls.length).toBe(0); // 不读 bbs_attach / bbs_thread / bbs_kv
     expect(await second.res.text()).toBe('IMG');
   });

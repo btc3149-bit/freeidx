@@ -550,6 +550,8 @@
   "anonymous_hint": "Your username, avatar and profile link will be hidden after posting; the avatar is generated randomly."
  },
  "admin": {
+  "setting_title_tagline": "Title tagline",
+  "setting_title_tagline_hint": "Appended after the site name to form the browser title \"Site name - tagline\"; used for browser tabs and search result titles. Write core keywords only, ideally within 25 CJK characters or 50 Latin characters. Leave blank to auto-truncate the site description.",
   "site_text_i18n_title": "{field} translations",
   "site_text_i18n_hint": "Shows the content matching the current site language; fields left blank fall back to the default content.",
   "nav_item_name_i18n_title": "Navigation label translations",

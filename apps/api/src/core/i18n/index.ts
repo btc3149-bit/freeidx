@@ -343,6 +343,7 @@ export const API_MESSAGES: Record<string, MsgDict> = {
   'seo.replies': M('回复 {n}', '回覆 {n}', '{n} replies', 'Ответов: {n}', 'ตอบกลับ {n}', '{n} Antworten', '返信 {n}', '답글 {n}', '{n} respuestas', '{n} réponses'),
   'seo.views': M('查看 {n}', '查看 {n}', '{n} views', 'Просмотров: {n}', 'ดู {n}', '{n} Aufrufe', '閲覧 {n}', '조회 {n}', '{n} vistas', '{n} vues'),
   'seo.nextPage': M('下一页', '下一頁', 'Next page', 'Далее', 'หน้าถัดไป', 'Nächste Seite', '次のページ', '다음 페이지', 'Página siguiente', 'Page suivante'),
+  'seo.forums': M('版块', '版塊', 'Forums', 'Разделы', 'หมวดหมู่', 'Foren', 'フォーラム', '포럼', 'Foros', 'Rubriques'),
 
   /* ---------------- 后台 ---------------- */
   'admin.maintTaskInvalid': M('未知的维护任务', '未知的維護任務', 'Unknown maintenance task', 'Неизвестная задача обслуживания', 'งานบำรุงรักษาไม่รู้จัก', 'Unbekannte Wartungsaufgabe', '不明なメンテナンスタスク', '알 수 없는 유지보수 작업', 'Tarea de mantenimiento desconocida', 'Tâche de maintenance inconnue'),

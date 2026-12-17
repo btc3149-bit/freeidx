@@ -8,6 +8,7 @@
  * 作为 §12 契约 ③④⑤⑥ 的真实消费者。
  */
 import type { CronRunContext, ExtSchema, PageMeta } from '@freeidx/shared';
+import { plainText, stripSiteSuffix } from '@freeidx/shared';
 import { forumListAccessFilter } from '../core/access';
 import type { D1b } from '../core/db';
 import type { Cache } from '../core/cache';
@@ -132,20 +133,39 @@ async function sitemapXml(c: unknown): Promise<unknown> {
   const [forumlist, grouplist] = await Promise.all([loadForumlist(cache, db), loadGrouplist(cache, db)]);
   // 仅收录游客（gid=0）可读版块，与前台可见性一致（§16.2）
   const visible = forumListAccessFilter(forumlist, 0, grouplist);
-  const entries: { loc: string; lastmod?: string; priority: string }[] = [
-    { loc: `${base}/`, priority: '1.0' },
-  ];
-  for (const f of Object.values(visible)) {
-    entries.push({ loc: `${base}/forum/${f.fid}`, priority: '0.8' });
-  }
   const rows = await db
-    .prepare<{ tid: number; last_date: number }>(
+    .prepare<{ tid: number; fid: number; last_date: number }>(
       // tt_check：仅收录已过审主题（ok=1）
-      'SELECT tid,last_date FROM bbs_thread WHERE ok = 1 ORDER BY last_date DESC LIMIT 1000',
+      'SELECT tid,fid,last_date FROM bbs_thread WHERE ok = 1 ORDER BY last_date DESC LIMIT 1000',
     )
     .all();
+  // 按版块聚合主题时间：首页 / 版块补 lastmod（版块取最新主题日期）；只收录有主题的版块
+  // （含子版块有主题的父版块）——空版块不再占 sitemap（它们已 noindex），thread 优先级高于空占位的旧口径
+  const forumLast: Record<number, number> = {};
+  let latest = 0;
   for (const r of rows.results) {
-    entries.push({ loc: `${base}/thread/${r.tid}`, lastmod: isoDate(r.last_date), priority: '0.6' });
+    const fid = Number(r.fid);
+    const ld = Number(r.last_date) || 0;
+    if (ld > latest) latest = ld;
+    if (fid && ld > (forumLast[fid] ?? 0)) forumLast[fid] = ld;
+  }
+  const parentLast: Record<number, number> = {};
+  for (const [fidKey, ld] of Object.entries(forumLast)) {
+    const fid = Number(fidKey);
+    const parent = Number(visible[fid]?.parent_fid ?? 0);
+    if (parent > 0 && parent !== fid && visible[parent] && ld > (parentLast[parent] ?? 0)) parentLast[parent] = ld;
+  }
+  const entries: { loc: string; lastmod?: string; priority: string }[] = [
+    { loc: `${base}/`, ...(latest ? { lastmod: isoDate(latest) } : {}), priority: '1.0' },
+  ];
+  for (const f of Object.values(visible)) {
+    const ld = Math.max(forumLast[f.fid] ?? 0, parentLast[f.fid] ?? 0);
+    if (!ld) continue;
+    entries.push({ loc: `${base}/forum/${f.fid}`, lastmod: isoDate(ld), priority: '0.8' });
+  }
+  for (const r of rows.results) {
+    if (!visible[Number(r.fid)]) continue; // 私有版块的主题不进 sitemap
+    entries.push({ loc: `${base}/thread/${r.tid}`, lastmod: isoDate(r.last_date), priority: '0.7' });
   }
   const body = entries
     .map(
@@ -166,46 +186,169 @@ async function sitemapXml(c: unknown): Promise<unknown> {
 
 function headContribution(meta: PageMeta): void {
   const home = createApiT(meta.lang ?? 'zh-cn')('seo.home'); // 面包屑首项随站点语言
-  const site = (meta.title || '').trim();
+  const siteName = (meta.siteName || '').trim() || plainText(meta.title);
+  const e = meta.entity;
+  let origin = '';
+  try {
+    origin = new URL(meta.canonical).origin;
+  } catch {
+    /* canonical 非绝对地址：跳过需要绝对 URL 的字段 */
+  }
+  const homeUrl = origin ? `${origin}/` : meta.canonical.replace(/\/(?:thread|forum)\/.*$/, '/');
+  const originOf = (u: string): string =>
+    /^https?:\/\//i.test(u) ? u : origin ? `${origin}${u.startsWith('/') ? '' : '/'}${u}` : u;
+
+  /* ---- Open Graph / X（Twitter）卡片：og:site_name 取站点名而非页面标题；og:locale 由站点语言转 xx_XX ---- */
   meta.og['og:title'] = meta.title;
   meta.og['og:url'] = meta.canonical;
-  meta.og['og:site_name'] = site;
+  meta.og['og:site_name'] = siteName;
   meta.og['og:type'] = meta.kind === 'thread' ? 'article' : meta.kind === 'user' ? 'profile' : 'website';
-  const e = meta.entity;
+  if (meta.lang) {
+    const [langPart, regionPart] = String(meta.lang).split(/[-_]/);
+    if (langPart) meta.og['og:locale'] = regionPart ? `${langPart.toLowerCase()}_${regionPart.toUpperCase()}` : langPart.toLowerCase();
+  }
+  const ogImage = meta.og['og:image'];
+  if (ogImage) meta.og['og:image:alt'] = meta.title;
+  meta.og['twitter:card'] = ogImage ? 'summary_large_image' : 'summary';
+  meta.og['twitter:title'] = meta.title;
+  if (meta.description) meta.og['twitter:description'] = meta.description;
+  if (ogImage) meta.og['twitter:image'] = ogImage;
+
+  /* 面包屑末项用裸标题（剥掉「 - 站点名 / | 站点名」后缀，不再出现「标题 - 319解说」） */
+  const crumbTitle = stripSiteSuffix(plainText(e?.seoTitle || meta.title), siteName) || plainText(meta.title);
+  const publisher = {
+    '@type': 'Organization',
+    name: siteName,
+    ...(origin ? { url: `${origin}/` } : {}),
+    ...(meta.siteLogo ? { logo: { '@type': 'ImageObject', url: meta.siteLogo } } : {}),
+  };
+
   if (meta.kind === 'index') {
-    meta.jsonLd.push({
-      '@context': 'https://schema.org',
-      '@type': 'WebSite',
-      name: meta.title,
-      url: meta.canonical,
-    });
+    meta.jsonLd.push(
+      {
+        '@context': 'https://schema.org',
+        '@type': 'WebSite',
+        name: siteName,
+        alternateName: plainText(meta.title) !== siteName ? plainText(meta.title) : undefined,
+        url: meta.canonical,
+        description: meta.description || undefined,
+        ...(meta.lang ? { inLanguage: meta.lang } : {}),
+        publisher,
+        ...(origin
+          ? {
+              potentialAction: {
+                '@type': 'SearchAction',
+                target: { '@type': 'EntryPoint', urlTemplate: `${origin}/search?q={search_term_string}` },
+                'query-input': 'required name=search_term_string',
+              },
+            }
+          : {}),
+      },
+      // 站点实体节点：让 AI 引擎 / 富结果识别发布方（logo、主页地址）
+      { '@context': 'https://schema.org', ...publisher },
+    );
   } else if (meta.kind === 'thread' && e?.tid) {
+    const authorName = (e.authorName ?? '').trim();
+    const published = e.createdDate ?? e.lastDate;
+    const modified = e.lastDate ?? e.createdDate;
+    const stats: Record<string, unknown>[] = [];
+    if (e.replies !== undefined && e.replies !== null) {
+      stats.push({
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/CommentAction',
+        userInteractionCount: Number(e.replies) || 0,
+      });
+    }
+    if (e.views !== undefined && e.views !== null && Number.isFinite(Number(e.views))) {
+      stats.push({
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/ViewAction',
+        userInteractionCount: Number(e.views),
+      });
+    }
     meta.jsonLd.push(
       {
         '@context': 'https://schema.org',
         '@type': 'DiscussionForumPosting',
         headline: e.seoTitle || meta.title,
         url: meta.canonical,
-        datePublished: e.lastDate ? new Date(e.lastDate * 1000).toISOString() : undefined,
+        mainEntityOfPage: { '@type': 'WebPage', '@id': meta.canonical },
+        ...(published ? { datePublished: new Date(published * 1000).toISOString() } : {}),
+        ...(modified ? { dateModified: new Date(modified * 1000).toISOString() } : {}),
+        ...(authorName
+          ? {
+              author: {
+                '@type': 'Person',
+                name: authorName,
+                ...(e.authorUid && e.authorUid > 0 && origin ? { url: `${origin}/user/${e.authorUid}` } : {}),
+              },
+            }
+          : {}),
+        publisher,
+        ...(e.text ? { text: e.text } : {}),
+        ...(e.image ? { image: [e.image] } : {}),
+        ...(e.replies !== undefined && e.replies !== null ? { commentCount: Number(e.replies) || 0 } : {}),
+        ...(stats.length ? { interactionStatistic: stats } : {}),
+        ...(e.forumId && e.forumName && origin
+          ? {
+              isPartOf: {
+                '@type': 'WebPage',
+                '@id': `${origin}/forum/${e.forumId}`,
+                name: e.forumName,
+                url: `${origin}/forum/${e.forumId}`,
+              },
+            }
+          : {}),
       },
       {
         '@context': 'https://schema.org',
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: home, item: meta.canonical.replace(/\/thread\/.*$/, '/') },
-          { '@type': 'ListItem', position: 2, name: meta.title, item: meta.canonical },
+          { '@type': 'ListItem', position: 1, name: home, item: homeUrl },
+          { '@type': 'ListItem', position: 2, name: crumbTitle, item: meta.canonical },
         ],
       },
     );
+    /* og:type=article 的文章元数据（发布时间 / 更新时间 / 作者 / 版块） */
+    if (published) meta.og['article:published_time'] = new Date(published * 1000).toISOString();
+    if (modified) meta.og['article:modified_time'] = new Date(modified * 1000).toISOString();
+    if (authorName) meta.og['article:author'] = authorName;
+    if (e.forumName) meta.og['article:section'] = e.forumName;
   } else if (meta.kind === 'forum' && e?.fid !== undefined) {
-    meta.jsonLd.push({
-      '@context': 'https://schema.org',
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: home, item: meta.canonical.replace(/\/forum\/.*$/, '/') },
-        { '@type': 'ListItem', position: 2, name: meta.title, item: meta.canonical },
-      ],
-    });
+    const items = (e.items ?? []).filter((it) => it && it.name && it.url);
+    meta.jsonLd.push(
+      {
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        name: plainText(meta.title),
+        description: meta.description || undefined,
+        url: meta.canonical,
+        ...(meta.lang ? { inLanguage: meta.lang } : {}),
+        isPartOf: { '@type': 'WebSite', name: siteName, ...(origin ? { url: `${origin}/` } : {}) },
+        ...(items.length
+          ? {
+              mainEntity: {
+                '@type': 'ItemList',
+                numberOfItems: items.length,
+                itemListElement: items.map((it, i) => ({
+                  '@type': 'ListItem',
+                  position: i + 1,
+                  url: originOf(it.url),
+                  name: it.name,
+                })),
+              },
+            }
+          : {}),
+      },
+      {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: home, item: homeUrl },
+          { '@type': 'ListItem', position: 2, name: crumbTitle, item: meta.canonical },
+        ],
+      },
+    );
   }
 }
 

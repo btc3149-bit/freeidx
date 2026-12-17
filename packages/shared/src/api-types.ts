@@ -349,6 +349,8 @@ export interface SiteSetting {
   url: string;
   kw: string;
   desc: string;
+  /** 标题定位短语（SEO 专用、多语言）：拼成「站点名称 - 定位短语」作 `<title>`；留空回退从 desc 自动截取 */
+  titleTagline?: string;
   /** 关闭原因（runlevel 0/1 时给访客的提示；缺省用内置文案） */
   runlevelReason?: string;
   /**
@@ -359,6 +361,8 @@ export interface SiteSetting {
   briefI18n?: NameI18nMap;
   kwI18n?: NameI18nMap;
   descI18n?: NameI18nMap;
+  /** 标题定位短语的多语言覆盖（kv setting 的 `title_tagline_i18n`） */
+  titleTaglineI18n?: NameI18nMap;
   runlevelReasonI18n?: NameI18nMap;
   userCreateOn: boolean;
   userCreateEmailOn: boolean;

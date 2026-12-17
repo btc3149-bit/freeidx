@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * 一次性回填旧附件的派生图（缩略图 400px + 正文中图 960px，均为 WebP）。
+ * 一次性回填旧附件的派生图（按与前端一致的新策略）：
+ *  - 原图 ≤30KB：不处理，直接用原图；
+ *  - 长边 ≤1280 的小尺寸图（>30KB）：只压缩不缩放，生成原尺寸 WebP 中图（列表 `?t=1` 缺缩略图时回退中图）；
+ *  - 长边 >1280 的大图：正文中图缩到 1280px（体积超预算先降质量，最低只缩到 960px 防止太糊）+ 400px 列表缩略图。
  *
- * 背景：Workers 免费层没有图像编解码器（Cloudflare Image Resizing 未启用时也无法按需缩放）。
- *  - 网页端新上传的图片由浏览器 canvas 生成 thumb/medium 随原件上传；
- *  - 历史外链转存（remote.ts）与早期上传只有原图 → 列表 `?t=1&nb=1` 缺缩略图会走占位图，
- *    正文 `?t=2` 回退原图（单张 170KB–730KB）。
+ * 背景：Workers 免费层没有图像编解码器，历史外链转存（remote.ts）与早期上传只有原图；
  * 本脚本在本地/GitHub Actions 用 sharp 生成缺失的派生图并写回 R2，不需要改数据库。
  *
  * 用法（仓库根目录）：
@@ -24,7 +24,11 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const API_DIR = join(ROOT, 'apps', 'api');
 const BUCKET = 'freeidx-files';
 const THUMB_MAX_BYTES = 65_536;
-const MEDIUM_MAX_BYTES = 240_000;
+const MEDIUM_MAX_BYTES = 320_000;
+const SKIP_PROCESS_MAX_BYTES = 30_000;
+const SMALL_IMAGE_MAX_SIDE = 1280;
+const INLINE_MIN_SIDE = 960;
+const QUALITY_STEPS = [80, 68, 56, 45];
 
 const args = new Map();
 for (const a of process.argv.slice(2)) {
@@ -107,6 +111,38 @@ async function encodeWithin(img, startSide, maxBytes) {
   }
 }
 
+/** 只压缩不缩放（保持原尺寸），质量逐级下降 */
+async function encodeCompressOnly(img, maxBytes) {
+  let best = null;
+  for (const q of QUALITY_STEPS) {
+    const buf = await img.clone().rotate().webp({ quality: q }).toBuffer();
+    if (!best || buf.length < best.length) best = buf;
+    if (buf.length <= maxBytes) return buf;
+  }
+  return best && best.length <= maxBytes ? best : null;
+}
+
+/** 大图中图：限宽 1280、最低 960，超预算先降质量再降尺寸 */
+async function encodeInlineLarge(img, maxBytes) {
+  let side = SMALL_IMAGE_MAX_SIDE;
+  let last = null;
+  for (;;) {
+    for (const q of QUALITY_STEPS) {
+      const buf = await img
+        .clone()
+        .rotate()
+        .resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: q })
+        .toBuffer();
+      last = buf;
+      if (buf.length <= maxBytes) return buf;
+    }
+    if (side <= INLINE_MIN_SIDE) break;
+    side = Math.max(INLINE_MIN_SIDE, Math.floor(side * 0.85));
+  }
+  return last && last.length <= maxBytes ? last : null;
+}
+
 function r2Get(key, file) {
   return wrangler(['r2', 'object', 'get', `${BUCKET}/${key}`, '--file', file, '--remote']);
 }
@@ -141,12 +177,13 @@ try {
     const mediumPath = tmpFile(`medium-${aid}.webp`);
     const hasThumb = exists(r2Get(`attach/thumb/${aid}.webp`, thumbPath).ok, thumbPath);
     const hasMedium = exists(r2Get(`attach/medium/${aid}.webp`, mediumPath).ok, mediumPath);
-    if (hasThumb && hasMedium) {
+    /* 中图已存在即视为已处理（新策略下小尺寸图只有中图、没有缩略图） */
+    if (hasMedium) {
       skipped++;
       continue;
     }
     if (dryRun) {
-      console.log(`[dry-run] aid=${aid} 缺${hasThumb ? '' : ' thumb'}${hasMedium ? '' : ' medium'} ${filename}`);
+      console.log(`[dry-run] aid=${aid} 缺中图${hasThumb ? '' : '（亦无缩略图）'} ${filename}`);
       skipped++;
       continue;
     }
@@ -154,26 +191,44 @@ try {
       const origPath = tmpFile(`orig-${aid}`);
       const got = r2Get(filename, origPath);
       if (!got.ok || !exists(true, origPath)) throw new Error(`读取原图失败: ${got.err.trim().slice(0, 200)}`);
-      const img = sharp(readFileSync(origPath));
+      const origBuf = readFileSync(origPath);
+      if (origBuf.length <= SKIP_PROCESS_MAX_BYTES) {
+        skipped++;
+        console.log(`[skip] aid=${aid} 原图 ${origBuf.length}B ≤30KB，不处理`);
+        continue;
+      }
+      const img = sharp(origBuf);
       const meta = await img.metadata();
       const maxSide = Math.max(meta.width ?? 0, meta.height ?? 0);
       if (!meta.width || !meta.height) throw new Error('无法解析图片尺寸');
-      if (!hasThumb) {
+      const isSmall = maxSide <= SMALL_IMAGE_MAX_SIDE;
+      let wrote = '';
+      if (!isSmall && !hasThumb) {
         const buf = await encodeWithin(img, 400, THUMB_MAX_BYTES);
         const p = tmpFile(`thumb-${aid}.webp`);
         writeFileSync(p, buf);
         const put = r2Put(`attach/thumb/${aid}.webp`, p);
         if (!put.ok) throw new Error(`写 thumb 失败: ${put.err.trim().slice(0, 200)}`);
+        wrote += ' thumb=已生成';
       }
-      if (!hasMedium && maxSide > 400) {
-        const buf = await encodeWithin(img, 960, MEDIUM_MAX_BYTES);
+      let buf = isSmall
+        ? await encodeCompressOnly(img, MEDIUM_MAX_BYTES)
+        : await encodeInlineLarge(img, MEDIUM_MAX_BYTES);
+      if (buf && buf.length >= origBuf.length) buf = null; // 压完不比原图小则回退原图
+      if (buf) {
         const p = tmpFile(`medium-${aid}.webp`);
         writeFileSync(p, buf);
         const put = r2Put(`attach/medium/${aid}.webp`, p);
         if (!put.ok) throw new Error(`写 medium 失败: ${put.err.trim().slice(0, 200)}`);
+        wrote += isSmall ? ' medium=原尺寸压缩' : ' medium=已生成';
       }
-      filled++;
-      console.log(`[ok] aid=${aid} thumb=${hasThumb ? '已有' : '已生成'} medium=${hasMedium || maxSide <= 400 ? '已有/无需' : '已生成'} ${filename}`);
+      if (!wrote) {
+        skipped++;
+        console.log(`[skip] aid=${aid} 无需/无法生成更小的派生图 ${filename}`);
+      } else {
+        filled++;
+        console.log(`[ok] aid=${aid} ${isSmall ? '小图' : '大图'}:${wrote} ${filename}`);
+      }
     } catch (e) {
       failed++;
       console.warn(`[fail] aid=${aid}: ${e instanceof Error ? e.message : e}`);

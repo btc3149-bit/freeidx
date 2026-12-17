@@ -30,11 +30,13 @@ export interface PolicyCrawler {
  * ⚠️ label 即后台存储键，更名必须同时登记 legacyLabels。
  */
 export const POLICY_CRAWLERS: readonly PolicyCrawler[] = [
-  /* ---- ① 训练/索引型：抓取结果进模型训练或 AI 索引，没有人在等这一页 → 默认不给正文（拿 SPA 壳） ---- */
+  /* ---- ① 训练型：抓取结果主要进模型训练，没有人在等这一页 → 默认不给正文（拿 SPA 壳） ---- */
   { label: 'GPTBot', tokens: ['gptbot'], prerender: false },
-  { label: 'ClaudeBot', tokens: ['claudebot'], prerender: false },
+  /* 检索/引用型（GEO 供给正文）：ClaudeBot / PerplexityBot 抓取结果用于 Claude 联网检索与 Perplexity 搜索引用，
+     不给正文等于放弃这两个引擎的 GEO 曝光；站长仍可在后台逐个关掉（关掉后 403）。 */
+  { label: 'ClaudeBot', tokens: ['claudebot'], prerender: true },
   { label: 'Claude-Web', tokens: ['claude-web'], prerender: false }, // Anthropic 已弃用的旧 UA，保留以兼容旧抓取
-  { label: 'PerplexityBot', tokens: ['perplexitybot'], prerender: false },
+  { label: 'PerplexityBot', tokens: ['perplexitybot'], prerender: true },
   { label: 'CCBot', tokens: ['ccbot'], prerender: false },
   { label: 'AI2Bot', tokens: ['ai2bot'], prerender: false },
 
@@ -97,11 +99,19 @@ const SEARCH_BOTS = [
 
 export type UaClass = 'searchbot' | 'aibot' | 'human';
 
+/**
+ * 链接预览抓取器（不执行 JS，但会读取页面的 title/description/og 标签生成分享卡片）。
+ * 它们不在搜索爬虫名单里、UA 也不含 bot/spider 字样，改前会被判成 human 拿 SPA 壳
+ * （壳页只有站点级标题，没有帖子标题/首图）→ 分享卡无标题无图。这里按 searchbot 同口径给预渲染页。
+ */
+const SOCIAL_PREVIEW_BOTS = ['facebookexternalhit', 'facebot', 'whatsapp', 'micromessenger', 'embedly', 'pinterest'];
+
 export function classifyUserAgent(ua: string): UaClass {
   const s = ua.toLowerCase();
   if (AI_BOTS.some((t) => s.includes(t))) return 'aibot';
   if (PRERENDER_BOTS.some((t) => s.includes(t))) return 'searchbot';
   if (SEARCH_BOTS.some((t) => s.includes(t))) return 'searchbot';
+  if (SOCIAL_PREVIEW_BOTS.some((t) => s.includes(t))) return 'searchbot';
   // 兜底：泛化 token（大小写不敏感扩展）
   if (s.includes('spider') || s.includes('bot')) return 'searchbot';
   return 'human';

@@ -175,12 +175,12 @@ describe('GET /api/attachments/:aid/preview', () => {
     expect(res.headers.get('cache-control')).toBe('private, no-store');
   });
 
-  it('公开免费 + 游客可下 → public, max-age=31536000, immutable（允许进 CDN）', async () => {
+  it('公开免费 + 游客可下 → public, max-age=86400（允许进 CDN）', async () => {
     const r = makeEnv(withRules({ guestDown: 1 }));
     r.r2.store.set('attach/202410/x.png', { data: new TextEncoder().encode('binary'), contentType: 'image/png' });
     const res = await app.request('/api/attachments/42/preview', { headers: { cookie: 'sid=sessA' } }, r.env as never);
     expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(res.headers.get('cache-control')).toBe('public, max-age=86400');
   });
 
   it('临时件非本人 → NO_PERMISSION', async () => {
@@ -506,7 +506,7 @@ describe('列表缩略图', () => {
     expect(r2.r2.store.has('attach/medium/42.webp')).toBe(false);
   });
 
-  it('预览 ?t=2：优先中图，缺失回退缩略图，再退原图', async () => {
+  it('预览 ?t=2：优先中图；无中图（老附件）回退原图，不回退 400px 缩略图', async () => {
     // ① 有中图 → medium
     const r1 = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
     await r1.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
@@ -517,13 +517,13 @@ describe('列表缩略图', () => {
     expect(res1.headers.get('content-type')).toBe('image/webp');
     expect(await res1.text()).toBe('MEDIUM');
 
-    // ② 无中图（老附件）→ thumb
+    // ② 无中图（老附件，即使有 400px 缩略图）→ 原图（保持正文显示尺寸与清晰度）
     const r2 = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
     await r2.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
     await r2.r2.put('attach/thumb/42.webp', 'THUMB', { httpMetadata: { contentType: 'image/webp' } });
     const res2 = await app.request('/api/attachments/42/preview?t=2', { headers: authHeaders() }, r2.env as never);
-    expect(res2.headers.get('content-type')).toBe('image/webp');
-    expect(await res2.text()).toBe('THUMB');
+    expect(res2.headers.get('content-type')).toBe('image/png');
+    expect(await res2.text()).toBe('ORIGINAL');
 
     // ③ 两者都无 → 原图
     const r3 = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
@@ -548,6 +548,16 @@ describe('列表缩略图', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('image/webp');
     expect(await res.text()).toBe('THUMB');
+  });
+
+  it('预览 ?t=1 无缩略图（小尺寸图新策略）→ 回退原尺寸压缩中图', async () => {
+    const r = makeEnv(baseRules(defaultAttach({ status: 0, uid: 1 })));
+    await r.r2.put('attach/202410/x.png', 'ORIGINAL', { httpMetadata: { contentType: 'image/png' } });
+    await r.r2.put('attach/medium/42.webp', 'MEDIUM', { httpMetadata: { contentType: 'image/webp' } });
+    const res = await app.request('/api/attachments/42/preview?t=1', { headers: authHeaders() }, r.env as never);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/webp');
+    expect(await res.text()).toBe('MEDIUM');
   });
 
   it('存量附件没有缩略图 → ?t=1 回退原图（不给 404）', async () => {

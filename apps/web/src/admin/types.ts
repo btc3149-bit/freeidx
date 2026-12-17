@@ -461,6 +461,8 @@ export interface AdminSettingInput {
   url?: string;
   kw?: string;
   desc?: string;
+  /** 标题定位短语（多语言：`title_tagline_i18n`） */
+  title_tagline?: string;
   runlevel?: number;
   runlevel_reason?: string;
   /** 基础设置文案多语言（locale → 文本；未配置的语言回退主字段；空对象 = 未配置） */
@@ -468,6 +470,7 @@ export interface AdminSettingInput {
   brief_i18n?: Record<string, string>;
   kw_i18n?: Record<string, string>;
   desc_i18n?: Record<string, string>;
+  title_tagline_i18n?: Record<string, string>;
   runlevel_reason_i18n?: Record<string, string>;
   user_create_on?: number;
   user_create_email_on?: number;

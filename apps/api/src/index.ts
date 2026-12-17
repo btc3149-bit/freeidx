@@ -4,7 +4,7 @@
  */
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { AVAILABLE_LOCALES, DEFAULT_LOCALE, localizedSetting, siteDescriptionOf, siteTitleOf, type NavItem } from '@freeidx/shared';
+import { AVAILABLE_LOCALES, DEFAULT_LOCALE, localizedSetting, plainText, siteDescriptionOf, siteTitleOf, type NavItem } from '@freeidx/shared';
 import type { Env } from './types/env';
 import { D1b } from './core/db';
 import { Cache } from './core/cache';
@@ -16,10 +16,11 @@ import { banGuard } from './middleware/ban';
 import { adminGuard } from './middleware/admin';
 import { canonicalHostRedirect } from './middleware/canonical-host';
 import { requestOrigin } from './core/site';
+import { canonicalBase } from './core/site';
 import { handleScheduled } from './core/cron';
 import { getExtensions } from './core/extensions';
 import { classifyUserAgent, matchRegisteredPath } from './core/crawler';
-import { prerender, seoCoreRoutes } from './modules/seo/core';
+import { defaultOgImage, prerender, seoCoreRoutes } from './modules/seo/core';
 import { loadSetting } from './core/loaders';
 import { loadPreloadMap, shellPreloadTags } from './core/preload-map';
 import { listPreloadScript, threadPreloadScript } from './core/shell-preload';
@@ -352,7 +353,7 @@ async function injectShell(
   res: Response,
   themeId: string,
   siteLang: string,
-  site: { title: string; description: string; favicon?: string; contentLang?: number } | null = null,
+  site: { title: string; description: string; siteName?: string; image?: string; favicon?: string; contentLang?: number } | null = null,
   preloadHtml = '',
   boot: { nav: NavItem[] | null; light: unknown; insertCodes?: Record<string, string> | null } = { nav: null, light: null },
 ): Promise<Response> {
@@ -414,8 +415,16 @@ async function injectShell(
           site.favicon ? iconLinkTags(site.favicon) : '',
           site.description ? `<meta name="description" content="${escAttr(site.description)}">` : '',
           `<meta property="og:type" content="website">`,
+          `<meta property="og:site_name" content="${escAttr(site.siteName || site.title)}">`,
           `<meta property="og:title" content="${escAttr(site.title)}">`,
           site.description ? `<meta property="og:description" content="${escAttr(site.description)}">` : '',
+          /* 分享卡：有图走大图卡，无图回落 summary；与预渲染侧（seo 插件）同一口径 */
+          site.image ? `<meta property="og:image" content="${escAttr(site.image)}">` : '',
+          site.image ? `<meta property="og:image:alt" content="${escAttr(site.title)}">` : '',
+          `<meta name="twitter:card" content="${site.image ? 'summary_large_image' : 'summary'}">`,
+          `<meta name="twitter:title" content="${escAttr(site.title)}">`,
+          site.description ? `<meta name="twitter:description" content="${escAttr(site.description)}">` : '',
+          site.image ? `<meta name="twitter:image" content="${escAttr(site.image)}">` : '',
         ].join('')
       : '';
     const shell =
@@ -513,6 +522,8 @@ app.notFound(async (c) => {
       ? {
           title: siteTitleOf(site),
           description: siteDescriptionOf(site),
+          siteName: plainText(site.sitename),
+          image: defaultOgImage(setting, canonicalBase(c, setting)),
           /* localizedSetting 原样透传非文本字段，favicon_url 可直接取 */
           favicon: site.favicon_url ? String(site.favicon_url) : '',
           /* 内容语言默认筛选模式：让前端首帧就能算出列表的 ?lang=，不必等 bootstrap */

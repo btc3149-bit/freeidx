@@ -550,6 +550,8 @@
   "anonymous_hint": "Tras publicar, tu nombre de usuario, avatar y enlace al perfil quedarán ocultos; el avatar se genera al azar."
  },
  "admin": {
+  "setting_title_tagline": "Frase del título",
+  "setting_title_tagline_hint": "Se añade después del nombre del sitio para formar el título del navegador «Nombre del sitio - frase»; se usa en las pestañas y en los títulos de resultados de búsqueda. Escribe solo palabras clave, idealmente menos de 25 caracteres CJK o 50 latinos. Déjalo vacío para recortar automáticamente la descripción del sitio.",
   "site_text_i18n_title": "{field} en varios idiomas",
   "site_text_i18n_hint": "Muestra el contenido según el idioma actual del sitio; los idiomas vacíos usan el contenido predeterminado.",
   "nav_item_name_i18n_title": "Nombre del elemento de navegación en varios idiomas",

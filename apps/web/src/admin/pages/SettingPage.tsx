@@ -15,8 +15,8 @@
  * 基础 7 个字段之外，`url/kw/desc`（SEO）、`runlevel_reason`、`forum_orderby`、`update_views_on`、
  * `upload_max_size` 是本项目要在后台可改的键，统一排在基础字段之后、提交按钮之前（§7 记账）。
  *
- * 多语言：站点名称 / 站点介绍 / 关闭原因 / 关键词 / 站点描述右侧各有「语言」按钮，
- * 编辑 `sitename_i18n` 等 5 个 locale → 文本 映射（front 按界面语言取词，见 shared/site-text.ts）。
+ * 多语言：站点名称 / 站点介绍 / 关闭原因 / 关键词 / 站点描述 / 标题定位短语右侧各有「语言」按钮，
+ * 编辑 `sitename_i18n` 等 6 个 locale → 文本 映射（front 按界面语言取词，见 shared/site-text.ts）。
  */
 import { useEffect, useState, type ComponentProps } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -73,8 +73,8 @@ const LANG_NAMES: Record<string, AdminKey> = {
  * 本页统一字段版式：标签栏定宽 85px；文本类控件（输入框/文本域/下拉）定宽 500px，
  * 说明文字排在控件右侧（hintInline 的单选组行仍走「控件流式 + 说明同行」）。
  */
-/** 基础设置里可多语言的五个文本字段（对应 kv setting 的 `*_i18n` 键） */
-type SiteTextI18nKey = 'sitename' | 'brief' | 'kw' | 'desc' | 'runlevel_reason';
+/** 基础设置里可多语言的六个文本字段（对应 kv setting 的 `*_i18n` 键） */
+type SiteTextI18nKey = 'sitename' | 'brief' | 'kw' | 'desc' | 'title_tagline' | 'runlevel_reason';
 
 function SettingField({
   hintInline,
@@ -112,6 +112,7 @@ export function SettingPage() {
       url: str(raw.url),
       kw: str(raw.kw),
       desc: str(raw.desc),
+      title_tagline: str(raw.title_tagline),
       runlevel: num(raw.runlevel, RunLevel.NORMAL),
       runlevel_reason: str(raw.runlevel_reason),
       user_create_on: bool01(raw.user_create_on ?? 1),
@@ -132,6 +133,7 @@ export function SettingPage() {
       brief_i18n: normNameI18n(raw.brief_i18n),
       kw_i18n: normNameI18n(raw.kw_i18n),
       desc_i18n: normNameI18n(raw.desc_i18n),
+      title_tagline_i18n: normNameI18n(raw.title_tagline_i18n),
       runlevel_reason_i18n: normNameI18n(raw.runlevel_reason_i18n),
     });
     setLogoUrl(str(raw.logo_url));
@@ -283,6 +285,25 @@ export function SettingPage() {
               onChange={(e) => set('sitename', e.target.value)}
             />
             {i18nButton('sitename', t('sitename', '站点名称'))}
+          </div>
+        </SettingField>
+        {/* 标题定位短语：独立于站点描述，拼成「站点名 - 定位短语」作 <title>，避免长描述被硬截断 */}
+        <SettingField
+          label={t('setting_title_tagline', '标题定位短语')}
+          htmlFor="s-title_tagline"
+          hint={t(
+            'setting_title_tagline_hint',
+            '拼在站点名称后面组成浏览器标题「站点名称 - 定位短语」，用于浏览器标签页和搜索结果标题。只写核心关键词，建议不超过 25 个汉字或 50 个字符；留空则自动截取站点描述',
+          )}
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              className="min-w-0 flex-1"
+              id="s-title_tagline"
+              value={form.title_tagline ?? ''}
+              onChange={(e) => set('title_tagline', e.target.value)}
+            />
+            {i18nButton('title_tagline', t('setting_title_tagline', '标题定位短语'))}
           </div>
         </SettingField>
         {/* Logo / Favicon：选图即传（上传即生效），恢复默认即时清空；错误提示两行共用 */}

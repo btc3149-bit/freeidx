@@ -1,20 +1,38 @@
-# 319解说
+<p align="center">
+  <img src="images/logo.png" width="88" alt="319解说" />
+</p>
 
-[English](../README.md) · [简体中文](README-cn.md) · **繁體中文** · [日本語](README-ja.md) · [한국어](README-ko.md) · [Français](README-fr.md) · [Deutsch](README-de.md) · [Español](README-es.md) · [Русский](README-ru.md) · [ไทย](README-th.md)
+<h1 align="center">319解说</h1>
 
-**基於 Cloudflare 全端打造的免費、開源現代論壇。**
+<p align="center">基於 Cloudflare 全端打造的免費、開源現代論壇。</p>
 
-`Cloudflare Workers` · `React 19` · `Tailwind CSS 4` · `Hono` · `TypeScript` · `D1` · `KV` · `R2` · `多語言` · `AGPL-3.0`
+<p align="center">
+  <a href="../README.md">English</a> · <a href="README-cn.md">简体中文</a> · <strong>繁體中文</strong> · <a href="README-ja.md">日本語</a> · <a href="README-ko.md">한국어</a> · <a href="README-fr.md">Français</a> · <a href="README-de.md">Deutsch</a> · <a href="README-es.md">Español</a> · <a href="README-ru.md">Русский</a> · <a href="README-th.md">ไทย</a>
+</p>
 
-[功能亮點](#-功能亮點) · [架構設計](#️-架構設計) · [快速開始](#-快速開始) · [自訂網域](#-自訂網域設定) · [儲存庫結構](#-儲存庫結構)
+<p align="center">
+  <a href="https://github.com/btc3149-bit/freeidx/releases/latest"><img src="https://img.shields.io/github/v/release/btc3149-bit/freeidx?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=1767e8" alt="最新版本" /></a>
+  <img src="https://img.shields.io/badge/Cloudflare-Workers-334155" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/React-19-334155" alt="React 19" />
+  <img src="https://img.shields.io/badge/Hono-4-334155" alt="Hono 4" />
+  <img src="https://img.shields.io/badge/TypeScript-5-334155" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/Storage-D1%20%7C%20KV%20%7C%20R2-334155" alt="D1 | KV | R2" />
+  <a href="https://github.com/btc3149-bit/freeidx/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-334155" alt="AGPL-3.0" /></a>
+  <a href="https://probrook.com"><img src="https://img.shields.io/badge/%E5%AE%98%E7%B6%B2-www.freeidx.com-1767e8" alt="官網 www.freeidx.com" /></a>
+</p>
 
-***
+<p align="center">
+  <a href="https://probrook.com">官網</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx">GitHub</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/releases">版本記錄</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/issues">回報問題</a>
+</p>
 
 一個基於 Cloudflare Workers + D1 + KV + R2 的論壇，支援文章、留言、附件上傳、會員體系、SEO 收錄、多語言等。
 
 **💡 全站免費執行**：前後端合併為一個 Worker 專案部署，靜態資源走 Workers Assets，D1/KV/R2 全部使用免費層，零成本、零維運。
 
-***
+![繁體中文淺色介面：319解说 論壇首頁](images/home-zh-TW.png)
 
 ## 🏗️ 架構設計
 

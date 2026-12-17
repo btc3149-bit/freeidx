@@ -1,22 +1,40 @@
-# 319解说
+<p align="center">
+  <img src="docs/images/logo.png" width="88" alt="319解说" />
+</p>
 
-**English · [简体中文](docs/README-cn.md) · [繁體中文](docs/README-zh-tw.md) · [日本語](docs/README-ja.md) · [한국어](docs/README-ko.md) · [Français](docs/README-fr.md) · [Deutsch](docs/README-de.md) · [Español](docs/README-es.md) · [Русский](docs/README-ru.md) · [ไทย](docs/README-th.md)**
+<h1 align="center">319解说</h1>
 
-> ⚠️ **Legal Disclaimer**: This Project may only be used for lawful and compliant purposes such as study, research, and technical exchange. Before downloading, deploying, or using this Project, you must read the [Legal Disclaimer (LEGAL_DISCLAIMER.md)](docs/LEGAL_DISCLAIMER.md) in its entirety. Any user who violates the disclaimer shall bear all legal consequences arising therefrom.
+<p align="center">A free, open-source modern forum built entirely on Cloudflare.</p>
 
-**A free, open-source modern forum built entirely on Cloudflare.**
+<p align="center">
+  <strong>English</strong> · <a href="docs/README-cn.md">简体中文</a> · <a href="docs/README-zh-tw.md">繁體中文</a> · <a href="docs/README-ja.md">日本語</a> · <a href="docs/README-ko.md">한국어</a> · <a href="docs/README-fr.md">Français</a> · <a href="docs/README-de.md">Deutsch</a> · <a href="docs/README-es.md">Español</a> · <a href="docs/README-ru.md">Русский</a> · <a href="docs/README-th.md">ไทย</a>
+</p>
 
-`Cloudflare Workers` · `React 19` · `Tailwind CSS 4` · `Hono` · `TypeScript` · `D1` · `KV` · `R2` · `i18n` · `AGPL-3.0`
+<p align="center">
+  <a href="https://github.com/btc3149-bit/freeidx/releases/latest"><img src="https://img.shields.io/github/v/release/btc3149-bit/freeidx?label=Latest%20release&color=1767e8" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/Cloudflare-Workers-334155" alt="Cloudflare Workers" />
+  <img src="https://img.shields.io/badge/React-19-334155" alt="React 19" />
+  <img src="https://img.shields.io/badge/Hono-4-334155" alt="Hono 4" />
+  <img src="https://img.shields.io/badge/TypeScript-5-334155" alt="TypeScript 5" />
+  <img src="https://img.shields.io/badge/Storage-D1%20%7C%20KV%20%7C%20R2-334155" alt="D1 | KV | R2" />
+  <a href="https://github.com/btc3149-bit/freeidx/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-334155" alt="AGPL-3.0" /></a>
+  <a href="https://probrook.com"><img src="https://img.shields.io/badge/Website-www.freeidx.com-1767e8" alt="Website www.freeidx.com" /></a>
+</p>
 
-[Features](#-features) · [Architecture](#️-architecture) · [Quick Start](#-quick-start) · [Custom Domain](#-custom-domain) · [Repository Structure](#-repository-structure)
-
-***
+<p align="center">
+  <a href="https://probrook.com">Website</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx">GitHub</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/releases">Releases</a> ·
+  <a href="https://github.com/btc3149-bit/freeidx/issues">Feedback</a>
+</p>
 
 A forum based on Cloudflare Workers + D1 + KV + R2, supporting posts, comments, attachment uploads, membership, SEO indexing, multi-language, and more.
 
 **💡 Runs entirely free**: frontend and backend are deployed as a single Worker project, static assets are served via Workers Assets, and D1/KV/R2 all stay within the free tier — zero cost, zero ops.
 
-***
+![English light interface: 319解说 forum home page](docs/images/home-en.png)
+
+> ⚠️ **Legal Disclaimer**: This Project may only be used for lawful and compliant purposes such as study, research, and technical exchange. Before downloading, deploying, or using this Project, you must read the [Legal Disclaimer (LEGAL_DISCLAIMER.md)](docs/LEGAL_DISCLAIMER.md) in its entirety. Any user who violates the disclaimer shall bear all legal consequences arising therefrom.
 
 ## 🏗️ Architecture
 

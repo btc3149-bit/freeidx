@@ -550,6 +550,8 @@
   "anonymous_hint": "發帖後不顯示您的使用者名稱、頭像和主頁入口，頭像隨機生成"
  },
  "admin": {
+  "setting_title_tagline": "標題定位短語",
+  "setting_title_tagline_hint": "拼在站點名稱後面組成瀏覽器標題「站點名稱 - 定位短語」，用於瀏覽器分頁和搜尋結果標題。只寫核心關鍵詞，建議不超過 25 個漢字或 50 個字元；留空則自動截取站點描述",
   "site_text_i18n_title": "{field}多語言",
   "site_text_i18n_hint": "按站點當前語言自動顯示對應內容；未填寫的語言回退到預設內容。",
   "nav_item_name_i18n_title": "導航項名稱多語言",
