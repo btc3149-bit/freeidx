@@ -1014,8 +1014,27 @@ export function Layout({ children }: { children?: ReactNode }) {
                 </li>
               ))}
               {light.themeCopyrightSwitch && (
-                <li className="text-xs text-lt-grey">
-                  © {new Date().getFullYear()} {setting?.sitename || '319解说'} · Powered by 319解说
+                <li className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-lt-grey">
+                  <span>
+                    © {new Date().getFullYear()} {setting?.sitename || '319解说'} · Powered by{' '}
+                    <a
+                      href="https://probrook.com"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="transition-colors hover:text-brand"
+                    >
+                      319解说
+                    </a>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href="https://github.com/btc3149-bit/freeidx解说"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="transition-colors hover:text-brand"
+                  >
+                    GitHub
+                  </a>
                 </li>
               )}
             </ul>

@@ -1,12 +1,13 @@
 /**
  * 富文本编辑器（T2-10）：TipTap 产出 HTML（doctype=0，服务端写时定稿 sanitize）。
- * 工具栏：粗体/斜体/行内码/代码块/链接/图片上传（POST /api/attachments → 插 <img>，aid 计入 attachAids）/
- *         插入视频（B 站 / YouTube / Vimeo / 优酷，落成可播放 iframe，见 VideoEmbed.ts）。
+ * 工具栏：撤销/重做/本地编辑历史、格式（正文/标题1-6）、粗体/斜体、文字颜色/背景色、其他（删除线/下划线/清除格式）、
+ *         列表/对齐/水平线/块引用/代码（行内与代码块）/链接、图片上传（POST /api/attachments → 插 <img>，
+ *         aid 计入 attachAids）/附件/插入视频（B 站 / YouTube / Vimeo / 优酷，落成可播放 iframe，见 VideoEmbed.ts）/表情。
  * 引用回复：父级传 quoted 摘要展示，提交时自行带 quotepid。
  * turnstile=1 时在提交按钮上方挂人机验证挂件（发帖/回帖用）；token 一次性，提交后一律重挂换发。
  */
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
-import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Image as TiptapImage } from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -18,7 +19,18 @@ import { useT } from '../lib/i18n';
 import { Turnstile, turnstileDisabled } from './Turnstile';
 import { VideoEmbed } from './VideoEmbed';
 import { Icon } from './icons';
-import { Button } from './ui';
+import { Button, cx } from './ui';
+import { MenuItem, ToolbarMenu, ToolbarSep, toolbarActive, toolbarBtn as btn } from './EditorToolbar';
+import {
+  BACKGROUND_COLORS,
+  BackgroundColor,
+  TEXT_COLORS,
+  TextAlign,
+  TextColor,
+  setTextAlignment,
+  toColorInputValue,
+  type TextAlignment,
+} from './editor-extensions';
 
 export interface ComposerChange {
   html: string;
@@ -164,9 +176,59 @@ function dropImagesBySrc(editor: Editor, src: string): void {
     .run();
 }
 
-/* 工具栏按钮：无边框扁平灰字，hover 变蓝，激活态蓝底浅蓝胶囊 */
-const btn =
-  'rounded-[4px] px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-brand disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-ring/30';
+/* 编辑历史（本地快照，仅当前编辑器实例；用于「历史」下拉回滚） */
+interface HistoryEntry {
+  id: number;
+  html: string;
+  at: number;
+}
+const HISTORY_LIMIT = 30;
+const HISTORY_DEBOUNCE_MS = 600;
+
+/** 历史条目摘要：去标签后的纯文本（够短，只作时间线提示） */
+function historySnippet(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32);
+}
+
+/** 历史条目的时间展示（本地时区 HH:MM:SS） */
+function formatHistoryTime(at: number): string {
+  const d = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** 对齐项（按钮文案 key 与值一一对应；与 editor-extensions 的枚举同序） */
+const ALIGN_ITEMS: ReadonlyArray<readonly [TextAlignment, 'editor_align_left' | 'editor_align_center' | 'editor_align_right' | 'editor_align_justify']> = [
+  ['left', 'editor_align_left'],
+  ['center', 'editor_align_center'],
+  ['right', 'editor_align_right'],
+  ['justify', 'editor_align_justify'],
+];
+
+/** 工具栏初始/不可用态（useEditorState 选择器在编辑器未就绪时返回同一引用，避免无谓重渲染） */
+const EMPTY_TOOLBAR_STATE = {
+  canUndo: false,
+  canRedo: false,
+  bold: false,
+  italic: false,
+  code: false,
+  codeBlock: false,
+  link: false,
+  blockquote: false,
+  strike: false,
+  underline: false,
+  bulletList: false,
+  orderedList: false,
+  headingLevel: 0,
+  color: '',
+  backgroundColor: '',
+  align: 'left',
+};
 
 export function Composer(props: ComposerProps) {
   const t = useT();
@@ -193,6 +255,12 @@ export function Composer(props: ComposerProps) {
   const [tsToken, setTsToken] = useState('');
   const [tsNonce, setTsNonce] = useState(0);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [historyList, setHistoryList] = useState<HistoryEntry[]>([]);
+  const historyRef = useRef<HistoryEntry[]>([]);
+  const historyTimerRef = useRef<number | null>(null);
+  const historyIdRef = useRef(0);
+  /** 历史回滚触发的 setContent(onUpdate) 不应再登记为一条新历史 */
+  const restoringHistoryRef = useRef(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const fileRef = useRef<HTMLInputElement>(null);
@@ -200,6 +268,23 @@ export function Composer(props: ComposerProps) {
   /* editorProps 只在实例创建时读取一次，闭包里拿到的会是首帧的 onPickImage（editor 仍为 null）。
      用 ref 转发每次渲染的最新实现，避免粘贴/拖入落空。 */
   const pasteImagesRef = useRef<(files: File[]) => void>(() => undefined);
+
+  const recordHistoryNow = (html: string) => {
+    const prev = historyRef.current;
+    const last = prev[prev.length - 1];
+    if (last && last.html === html) return;
+    const next = [...prev, { id: ++historyIdRef.current, html, at: Date.now() }].slice(-HISTORY_LIMIT);
+    historyRef.current = next;
+    setHistoryList(next);
+  };
+  /** 连续输入合并成一条（停顿 600ms 后落快照），避免每敲一个字都塞一条历史 */
+  const recordHistorySoon = (html: string) => {
+    if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = window.setTimeout(() => {
+      historyTimerRef.current = null;
+      recordHistoryNow(html);
+    }, HISTORY_DEBOUNCE_MS);
+  };
 
   const emit = (editor: Editor | null, list: UploadItem[]) => {
     // 已销毁的编辑器（StrictMode 双挂载/切换编辑对象时的旧实例）读取 state 会抛 null.cached，
@@ -278,6 +363,10 @@ export function Composer(props: ComposerProps) {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ link: { openOnClick: false, autolink: true } }),
+      /* 工具栏扩展：文字颜色 / 背景色 / 段落对齐（输出 style 属性，服务端白名单放行） */
+      TextColor,
+      BackgroundColor,
+      TextAlign,
       TiptapImage,
       VideoEmbed.configure({ removeLabel: t('video_remove') }),
       Placeholder.configure({ placeholder }),
@@ -308,6 +397,7 @@ export function Composer(props: ComposerProps) {
       emit(e, attachRef.current);
       // 兜住所有落进正文的本地临时图片（HTML 粘贴 / 拖拽 / 旧草稿恢复），见 fixLocalImages 注释
       void fixLocalImages(e);
+      if (!restoringHistoryRef.current) recordHistorySoon(e.getHTML());
     },
   });
 
@@ -317,10 +407,75 @@ export function Composer(props: ComposerProps) {
       appliedHtmlRef.current = initialHtml;
       editor.commands.setContent(initialHtml, { emitUpdate: false });
     }
+    // 初始正文/恢复的草稿作为第一条历史快照（重复内容由 recordHistoryNow 去重）
+    recordHistoryNow(editor.getHTML());
     // 恢复的草稿/服务端正文里可能残留 blob:/data: 图片：挂载即洗一遍（emitUpdate:false 不触发 onUpdate）
     void fixLocalImages(editor);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在 editor/initialHtml 变化时跑，fixLocalImages 每次渲染都是新函数
   }, [editor, initialHtml]);
+
+  useEffect(
+    () => () => {
+      if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    },
+    [],
+  );
+
+  /* 工具栏状态：选区/事务变化时自动刷新（TipTap v3 默认不因每个事务重渲染组件） */
+  const toolbarState = useEditorState({
+    editor,
+    selector: ({ editor: e }) => {
+      if (!e || e.isDestroyed) return EMPTY_TOOLBAR_STATE;
+      const headingLevel = ([1, 2, 3, 4, 5, 6] as const).find((level) => e.isActive('heading', { level })) ?? 0;
+      return {
+        canUndo: e.can().undo(),
+        canRedo: e.can().redo(),
+        bold: e.isActive('bold'),
+        italic: e.isActive('italic'),
+        code: e.isActive('code'),
+        codeBlock: e.isActive('codeBlock'),
+        link: e.isActive('link'),
+        blockquote: e.isActive('blockquote'),
+        strike: e.isActive('strike'),
+        underline: e.isActive('underline'),
+        bulletList: e.isActive('bulletList'),
+        orderedList: e.isActive('orderedList'),
+        headingLevel,
+        color: String(e.getAttributes('textColor').color ?? ''),
+        backgroundColor: String(e.getAttributes('backgroundColor').backgroundColor ?? ''),
+        align: String(e.getAttributes('heading').textAlign || e.getAttributes('paragraph').textAlign || 'left'),
+      };
+    },
+  });
+
+  const restoreHistory = (entry: HistoryEntry) => {
+    if (!editor || editor.isDestroyed) return;
+    if (entry.html === editor.getHTML()) return;
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+      historyTimerRef.current = null;
+    }
+    restoringHistoryRef.current = true;
+    try {
+      editor.commands.setContent(entry.html, { emitUpdate: true });
+    } finally {
+      restoringHistoryRef.current = false;
+    }
+  };
+  const applyTextColor = (color: string) => {
+    if (!editor) return;
+    if (color) editor.chain().focus().setMark('textColor', { color }).run();
+    else editor.chain().focus().unsetMark('textColor').run();
+  };
+  const applyBackgroundColor = (color: string) => {
+    if (!editor) return;
+    if (color) editor.chain().focus().setMark('backgroundColor', { backgroundColor: color }).run();
+    else editor.chain().focus().unsetMark('backgroundColor').run();
+  };
+  const applyAlign = (alignment: TextAlignment) => {
+    if (!editor) return;
+    setTextAlignment(editor, alignment);
+  };
 
   const insertLink = () => {
     if (!editor) return;
@@ -453,8 +608,6 @@ export function Composer(props: ComposerProps) {
    */
   if (submitRef) submitRef.current = () => void submit();
 
-  const T = (name: string) => (editor?.isActive(name) ? 'bg-[rgba(41,151,247,0.1)] text-brand' : '');
-
   return (
     <div className="rounded-[4px] border border-input-line bg-card transition-colors focus-within:border-[#a0cfff] focus-within:ring-3 focus-within:ring-[rgba(64,158,255,0.25)]">
       {quoted && (
@@ -462,25 +615,368 @@ export function Composer(props: ComposerProps) {
           {t('reply')} <span className="font-medium">#{quoted.pid}</span> {quoted.username}：{quoted.snippet}
         </blockquote>
       )}
-      <div className="flex flex-wrap gap-1 border-b border-zh-line px-2 py-1.5">
-        <button type="button" className={`${btn} ${T('bold')}`} disabled={!editor} onClick={() => editor?.chain().focus().toggleBold().run()}>
+      <div className="flex flex-wrap items-center gap-1 border-b border-zh-line px-2 py-1.5">
+        <button
+          type="button"
+          className={btn}
+          disabled={!editor || !toolbarState.canUndo}
+          title={t('editor_undo')}
+          onClick={() => editor?.chain().focus().undo().run()}
+        >
+          {t('editor_undo')}
+        </button>
+        <button
+          type="button"
+          className={btn}
+          disabled={!editor || !toolbarState.canRedo}
+          title={t('editor_redo')}
+          onClick={() => editor?.chain().focus().redo().run()}
+        >
+          {t('editor_redo')}
+        </button>
+        <ToolbarMenu label={t('editor_history')} title={t('editor_history')} disabled={!editor} widthClass="w-64">
+          {(close) =>
+            historyList.length === 0 ? (
+              <p className="px-2 py-1.5 text-xs text-zh-grey">{t('editor_history_empty')}</p>
+            ) : (
+              <div className="max-h-64 overflow-y-auto">
+                {[...historyList].reverse().map((h) => (
+                  <button
+                    key={h.id}
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-start gap-2 rounded-[4px] px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+                    onClick={() => {
+                      restoreHistory(h);
+                      close();
+                    }}
+                  >
+                    <span className="shrink-0 tabular-nums text-zh-grey">{formatHistoryTime(h.at)}</span>
+                    <span className="min-w-0 flex-1 truncate">{historySnippet(h.html) || '—'}</span>
+                  </button>
+                ))}
+              </div>
+            )
+          }
+        </ToolbarMenu>
+
+        <ToolbarSep />
+
+        <ToolbarMenu
+          label={t('editor_format')}
+          title={t('editor_format')}
+          active={toolbarState.headingLevel > 0}
+          disabled={!editor}
+          widthClass="w-36"
+        >
+          {(close) => (
+            <>
+              <MenuItem
+                active={toolbarState.headingLevel === 0}
+                onClick={() => {
+                  editor?.chain().focus().setParagraph().run();
+                  close();
+                }}
+              >
+                {t('editor_paragraph')}
+              </MenuItem>
+              {([1, 2, 3, 4, 5, 6] as const).map((level) => (
+                <MenuItem
+                  key={level}
+                  active={toolbarState.headingLevel === level}
+                  onClick={() => {
+                    editor?.chain().focus().setHeading({ level }).run();
+                    close();
+                  }}
+                >
+                  {t('editor_heading', { level })}
+                </MenuItem>
+              ))}
+            </>
+          )}
+        </ToolbarMenu>
+        <button
+          type="button"
+          className={cx(btn, toolbarState.bold && toolbarActive)}
+          disabled={!editor}
+          aria-pressed={toolbarState.bold}
+          onClick={() => editor?.chain().focus().toggleBold().run()}
+        >
           {t('bold_label')}
         </button>
-        <button type="button" className={`${btn} ${T('italic')}`} disabled={!editor} onClick={() => editor?.chain().focus().toggleItalic().run()}>
+        <button
+          type="button"
+          className={cx(btn, toolbarState.italic && toolbarActive)}
+          disabled={!editor}
+          aria-pressed={toolbarState.italic}
+          onClick={() => editor?.chain().focus().toggleItalic().run()}
+        >
           {t('italic_label')}
         </button>
-        <button type="button" className={`${btn} ${T('code')}`} disabled={!editor} onClick={() => editor?.chain().focus().toggleCode().run()}>
-          {t('inline_code')}
+
+        <ToolbarMenu
+          label={t('editor_text_color')}
+          title={t('editor_text_color')}
+          active={!!toolbarState.color}
+          disabled={!editor}
+          widthClass="w-40"
+        >
+          {(close) => (
+            <div>
+              <div className="grid grid-cols-5 gap-1 p-1" role="group" aria-label={t('editor_text_color')}>
+                {TEXT_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={color}
+                    title={color}
+                    className={cx(
+                      'size-5 rounded-[3px] border border-zh-line transition-transform hover:scale-110',
+                      toolbarState.color.toLowerCase() === color && 'ring-2 ring-brand ring-offset-1',
+                    )}
+                    style={{ backgroundColor: color }}
+                    onClick={() => {
+                      applyTextColor(color);
+                      close();
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-1 border-t border-zh-line px-1 pt-1.5">
+                <button
+                  type="button"
+                  className="rounded-[4px] px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:text-brand"
+                  onClick={() => {
+                    applyTextColor('');
+                    close();
+                  }}
+                >
+                  {t('editor_color_default')}
+                </button>
+                <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                  {t('editor_color_custom')}
+                  <input
+                    type="color"
+                    className="size-5 cursor-pointer rounded-[3px] border border-zh-line bg-transparent p-0"
+                    value={toColorInputValue(toolbarState.color)}
+                    aria-label={t('editor_color_custom')}
+                    onChange={(e) => applyTextColor(e.target.value)}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+        </ToolbarMenu>
+        <ToolbarMenu
+          label={t('editor_background_color')}
+          title={t('editor_background_color')}
+          active={!!toolbarState.backgroundColor}
+          disabled={!editor}
+          widthClass="w-40"
+        >
+          {(close) => (
+            <div>
+              <div className="grid grid-cols-5 gap-1 p-1" role="group" aria-label={t('editor_background_color')}>
+                {BACKGROUND_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={color}
+                    title={color}
+                    className={cx(
+                      'size-5 rounded-[3px] border border-zh-line transition-transform hover:scale-110',
+                      toolbarState.backgroundColor.toLowerCase() === color && 'ring-2 ring-brand ring-offset-1',
+                    )}
+                    style={{ backgroundColor: color }}
+                    onClick={() => {
+                      applyBackgroundColor(color);
+                      close();
+                    }}
+                  />
+                ))}
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-1 border-t border-zh-line px-1 pt-1.5">
+                <button
+                  type="button"
+                  className="rounded-[4px] px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:text-brand"
+                  onClick={() => {
+                    applyBackgroundColor('');
+                    close();
+                  }}
+                >
+                  {t('editor_background_clear')}
+                </button>
+                <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                  {t('editor_color_custom')}
+                  <input
+                    type="color"
+                    className="size-5 cursor-pointer rounded-[3px] border border-zh-line bg-transparent p-0"
+                    value={toColorInputValue(toolbarState.backgroundColor, '#fff3bf')}
+                    aria-label={t('editor_color_custom')}
+                    onChange={(e) => applyBackgroundColor(e.target.value)}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+        </ToolbarMenu>
+        <ToolbarMenu
+          label={t('editor_more')}
+          title={t('editor_more')}
+          active={toolbarState.strike || toolbarState.underline}
+          disabled={!editor}
+          widthClass="w-36"
+        >
+          {(close) => (
+            <>
+              <MenuItem
+                active={toolbarState.strike}
+                onClick={() => {
+                  editor?.chain().focus().toggleStrike().run();
+                  close();
+                }}
+              >
+                {t('editor_strike')}
+              </MenuItem>
+              <MenuItem
+                active={toolbarState.underline}
+                onClick={() => {
+                  editor?.chain().focus().toggleUnderline().run();
+                  close();
+                }}
+              >
+                {t('editor_underline')}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  editor?.chain().focus().unsetAllMarks().clearNodes().run();
+                  close();
+                }}
+              >
+                {t('editor_clear_format')}
+              </MenuItem>
+            </>
+          )}
+        </ToolbarMenu>
+
+        <ToolbarSep />
+
+        <ToolbarMenu
+          label={t('editor_list')}
+          title={t('editor_list')}
+          active={toolbarState.bulletList || toolbarState.orderedList}
+          disabled={!editor}
+          widthClass="w-36"
+        >
+          {(close) => (
+            <>
+              <MenuItem
+                active={toolbarState.bulletList}
+                onClick={() => {
+                  editor?.chain().focus().toggleBulletList().run();
+                  close();
+                }}
+              >
+                {t('editor_bullet_list')}
+              </MenuItem>
+              <MenuItem
+                active={toolbarState.orderedList}
+                onClick={() => {
+                  editor?.chain().focus().toggleOrderedList().run();
+                  close();
+                }}
+              >
+                {t('editor_ordered_list')}
+              </MenuItem>
+            </>
+          )}
+        </ToolbarMenu>
+        <ToolbarMenu
+          label={t('editor_align')}
+          title={t('editor_align')}
+          active={toolbarState.align !== 'left'}
+          disabled={!editor}
+          widthClass="w-40"
+        >
+          {(close) => (
+            <>
+              {ALIGN_ITEMS.map(([alignment, key]) => (
+                <MenuItem
+                  key={alignment}
+                  active={toolbarState.align === alignment}
+                  onClick={() => {
+                    applyAlign(alignment);
+                    close();
+                  }}
+                >
+                  {t(key)}
+                </MenuItem>
+              ))}
+            </>
+          )}
+        </ToolbarMenu>
+        <button
+          type="button"
+          className={btn}
+          disabled={!editor}
+          onClick={() => editor?.chain().focus().setHorizontalRule().run()}
+        >
+          {t('editor_horizontal_rule')}
         </button>
-        <button type="button" className={`${btn} ${T('codeBlock')}`} disabled={!editor} onClick={() => editor?.chain().focus().toggleCodeBlock().run()}>
-          {t('code_block')}
-        </button>
-        <button type="button" className={`${btn} ${T('link')}`} disabled={!editor} onClick={insertLink}>
-          {t('link_label')}
-        </button>
-        <button type="button" className={`${btn} ${T('blockquote')}`} disabled={!editor} onClick={() => editor?.chain().focus().toggleBlockquote().run()}>
+        <button
+          type="button"
+          className={cx(btn, toolbarState.blockquote && toolbarActive)}
+          disabled={!editor}
+          aria-pressed={toolbarState.blockquote}
+          onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+        >
           {t('quote')}
         </button>
+
+        <ToolbarSep />
+
+        <ToolbarMenu
+          label={t('editor_code')}
+          title={t('editor_code')}
+          active={toolbarState.code || toolbarState.codeBlock}
+          disabled={!editor}
+          widthClass="w-36"
+        >
+          {(close) => (
+            <>
+              <MenuItem
+                active={toolbarState.code}
+                onClick={() => {
+                  editor?.chain().focus().toggleCode().run();
+                  close();
+                }}
+              >
+                {t('inline_code')}
+              </MenuItem>
+              <MenuItem
+                active={toolbarState.codeBlock}
+                onClick={() => {
+                  editor?.chain().focus().toggleCodeBlock().run();
+                  close();
+                }}
+              >
+                {t('code_block')}
+              </MenuItem>
+            </>
+          )}
+        </ToolbarMenu>
+        <button
+          type="button"
+          className={cx(btn, toolbarState.link && toolbarActive)}
+          disabled={!editor}
+          aria-pressed={toolbarState.link}
+          onClick={insertLink}
+        >
+          {t('link_label')}
+        </button>
+
+        <ToolbarSep />
+
         <button type="button" className={btn} disabled={!editor || uploading} onClick={() => fileRef.current?.click()}>
           {uploading ? t('uploading_dots') : t('insert_image')}
         </button>
@@ -500,7 +996,12 @@ export function Composer(props: ComposerProps) {
           {t('insert_video')}
         </button>
         {/* 表情面板：126 张 emoicon，插入 <img class="em_icon"> */}
-        <button type="button" className={`${btn} ${emojiOpen ? 'bg-[rgba(41,151,247,0.1)] text-brand' : ''}`} disabled={!editor} onClick={() => setEmojiOpen((v) => !v)}>
+        <button
+          type="button"
+          className={cx(btn, emojiOpen && toolbarActive)}
+          disabled={!editor}
+          onClick={() => setEmojiOpen((v) => !v)}
+        >
           {t('emoji_label')}
         </button>
         {/* 插入付费内容（正文中插入 [ttPay] 标记段） */}

@@ -56,6 +56,43 @@ describe('危险内容剥离（DoD）', () => {
   });
 });
 
+describe('富文本工具栏新增格式（颜色/背景/对齐/标题/列表/水平线/删除线）', () => {
+  it('文字颜色与背景色（span style 走 CSS 白名单）保留', () => {
+    expect(xnHtmlSafe('<span style="color:#e03131">红字</span>')).toBe('<span style="color:#e03131;">红字</span>');
+    expect(xnHtmlSafe('<span style="background-color:#fff3bf">高亮</span>')).toBe(
+      '<span style="background-color:#fff3bf;">高亮</span>',
+    );
+    expect(xnHtmlSafe('<span style="color:rgb(224, 49, 49); background-color:#d0ebff">双色</span>')).toBe(
+      '<span style="color:rgb(224, 49, 49); background-color:#d0ebff;">双色</span>',
+    );
+    // TipTap DOMSerializer 实际输出：值序列化为 rgb(...)（含空格与尾分号），白名单须放行
+    expect(
+      xnHtmlSafe(
+        '<p style="text-align: center;"><span style="color: rgb(224, 49, 49);">红</span><span style="background-color: rgb(255, 243, 191);">底</span></p>',
+      ),
+    ).toBe(
+      '<p style="text-align:center;"><span style="color:rgb(224, 49, 49);">红</span><span style="background-color:rgb(255, 243, 191);">底</span></p>',
+    );
+    // 非白名单 CSS / 非法颜色值仍被拦（回落默认色）
+    expect(xnHtmlSafe('<span style="color:expression(alert(1)); background-image:url(javascript:alert(1))">x</span>')).not.toMatch(
+      /expression|javascript/i,
+    );
+  });
+  it('对齐（text-align 白名单）、标题、列表、水平线、删除线/下划线保留', () => {
+    expect(xnHtmlSafe('<p style="text-align:center">居中</p>')).toBe('<p style="text-align:center;">居中</p>');
+    expect(xnHtmlSafe('<h2 style="text-align:justify">标题</h2>')).toBe('<h2 style="text-align:justify;">标题</h2>');
+    expect(xnHtmlSafe('<ul><li><p>一</p></li></ul><ol><li><p>二</p></li></ol>')).toBe(
+      '<ul><li><p>一</p></li></ul><ol><li><p>二</p></li></ol>',
+    );
+    expect(xnHtmlSafe('<p>上</p><hr><p>下</p>')).toBe('<p>上</p><hr /><p>下</p>');
+    expect(xnHtmlSafe('<p><strong>粗</strong><em>斜</em><u>下划</u><s>删除</s></p>')).toBe(
+      '<p><strong>粗</strong><em>斜</em><u>下划</u><s>删除</s></p>',
+    );
+    // 非白名单对齐值回落 left（默认值输出保留）
+    expect(xnHtmlSafe('<p style="text-align:right; text-align:evil">x</p>')).toBe('<p style="text-align:left;">x</p>');
+  });
+});
+
 describe('预处理（parse 头部）', () => {
   it('裸 < 后跟非标签起始字符转 &lt;；\\x00 剥离；泰文按 th-th 语言包原样保留', () => {
     expect(xnHtmlSafe('5 < 6 and 7<a')).toBe('5 &lt; 6 and 7<a></a>');

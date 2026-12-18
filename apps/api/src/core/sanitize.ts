@@ -40,7 +40,7 @@ const P = {
 
 // ── 标签白名单 ──
 const WHITE_TAG = new Set([
-  'a', 'b', 'i', 'u', 'font', 'strong', 'em', 'span',
+  'a', 'b', 'i', 'u', 's', 'font', 'strong', 'em', 'span',
   'table', 'tr', 'td', 'th', 'tbody', 'thead', 'tfoot', 'caption',
   'ol', 'ul', 'li', 'dl', 'dt', 'dd', 'menu', 'multicol',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'p', 'div', 'pre',

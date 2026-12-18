@@ -703,6 +703,41 @@ html {
   border-left: 5px solid #0084ff;
   padding: 0.5rem 0.75rem;
 }
+/* 工具栏新增正文格式：列表 / 分隔线 / 下划线 / 删除线（Tailwind preflight 会把列表样式清零） */
+.post-body ul,
+.post-body ol {
+  margin: 0.5rem 0;
+  padding-left: 1.5rem;
+}
+.post-body ul {
+  list-style: disc;
+}
+.post-body ol {
+  list-style: decimal;
+}
+.post-body ul ul {
+  list-style: circle;
+}
+.post-body ul ul ul {
+  list-style: square;
+}
+.post-body li {
+  margin: 0.15rem 0;
+}
+.post-body li > p {
+  margin: 0;
+}
+.post-body hr {
+  margin: 1rem 0;
+  border: 0;
+  border-top: 1px solid #dcdfe6;
+}
+.post-body u {
+  text-decoration: underline;
+}
+.post-body s {
+  text-decoration: line-through;
+}
 /* 视频外链播放器（B 站/YouTube/Vimeo/优酷）：铺满正文可用宽度、16:9 等比，
    属性里的 width/height 只作 CSS 未生效时的兜底与首屏比例预留 */
 .post-body iframe.video-embed,

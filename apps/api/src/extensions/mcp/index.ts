@@ -15,7 +15,7 @@
  * 免费层不产生任何长连接时长与额外计费资源。
  */
 import { L } from '../../core/i18n';
-import { MCP_SCOPES, type ExtSchema } from '@freeidx/shared';
+import { MCP_SCOPES, type ExtSchema, type LocText, type McpToolScope } from '@freeidx/shared';
 import { getExtensions } from '../../core/extensions';
 import type { ExtensionApi, ExtensionModule } from '../../core/extensions/registry';
 import type { Cache } from '../../core/cache';
@@ -49,11 +49,33 @@ const MAX_BODY = 256 * 1024;
  * 后台「工具黑名单」的候选值：本插件自带工具全集（核心只读 + 写 + 版块配置）。
  * 其他插件贡献的工具名不在这里，但后台会把配置里已有的额外值一并渲染成勾选项，
  * 因此手工写入的名字不会被吞掉。
+ * 显示名 = 本地化短标签 + 原始工具名（括号内）：管理员能看懂用途，也能对上 MCP 客户端里的工具名。
  */
+const TOOL_LABELS: Record<string, LocText> = {
+  forum_list: L('版块列表（forum_list）', '版塊列表（forum_list）', 'Forum list (forum_list)', 'Список разделов (forum_list)', 'รายการบอร์ด (forum_list)', 'Forenliste (forum_list)', 'フォーラム一覧（forum_list）', '게시판 목록 (forum_list)', 'Lista de foros (forum_list)', 'Liste des forums (forum_list)'),
+  thread_list: L('主题列表（thread_list）', '主題列表（thread_list）', 'Thread list (thread_list)', 'Список тем (thread_list)', 'รายการกระทู้ (thread_list)', 'Themenliste (thread_list)', 'スレッド一覧（thread_list）', '스레드 목록 (thread_list)', 'Lista de temas (thread_list)', 'Liste des sujets (thread_list)'),
+  thread_get: L('主题详情（thread_get）', '主題詳情（thread_get）', 'Thread details (thread_get)', 'Детали темы (thread_get)', 'รายละเอียดกระทู้ (thread_get)', 'Themendetails (thread_get)', 'スレッド詳細（thread_get）', '스레드 상세 (thread_get)', 'Detalles del tema (thread_get)', 'Détails du sujet (thread_get)'),
+  thread_replies: L('主题回复（thread_replies）', '主題回覆（thread_replies）', 'Thread replies (thread_replies)', 'Ответы темы (thread_replies)', 'การตอบกลับกระทู้ (thread_replies)', 'Themenantworten (thread_replies)', 'スレッドの返信（thread_replies）', '스레드 답글 (thread_replies)', 'Respuestas del tema (thread_replies)', 'Réponses du sujet (thread_replies)'),
+  search: L('搜索（search）', '搜尋（search）', 'Search (search)', 'Поиск (search)', 'ค้นหา (search)', 'Suche (search)', '検索（search）', '검색 (search)', 'Buscar (search)', 'Recherche (search)'),
+  user_get: L('用户资料（user_get）', '使用者資料（user_get）', 'User profile (user_get)', 'Профиль пользователя (user_get)', 'โปรไฟล์ผู้ใช้ (user_get)', 'Benutzerprofil (user_get)', 'ユーザープロフィール（user_get）', '사용자 프로필 (user_get)', 'Perfil de usuario (user_get)', 'Profil utilisateur (user_get)'),
+  site_info: L('站点信息（site_info）', '站點資訊（site_info）', 'Site info (site_info)', 'Информация о сайте (site_info)', 'ข้อมูลไซต์ (site_info)', 'Site-Info (site_info)', 'サイト情報（site_info）', '사이트 정보 (site_info)', 'Información del sitio (site_info)', 'Infos du site (site_info)'),
+  thread_create: L('发布主题（thread_create）', '發佈主題（thread_create）', 'Create thread (thread_create)', 'Создать тему (thread_create)', 'สร้างกระทู้ (thread_create)', 'Thema erstellen (thread_create)', 'スレッド作成（thread_create）', '스레드 작성 (thread_create)', 'Crear tema (thread_create)', 'Créer un sujet (thread_create)'),
+  reply_create: L('回复主题（reply_create）', '回覆主題（reply_create）', 'Reply to thread (reply_create)', 'Ответить в тему (reply_create)', 'ตอบกลับกระทู้ (reply_create)', 'Auf Thema antworten (reply_create)', 'スレッドへ返信（reply_create）', '스레드에 답글 (reply_create)', 'Responder al tema (reply_create)', 'Répondre au sujet (reply_create)'),
+  forum_get: L('读取版块文案（forum_get）', '讀取版塊文案（forum_get）', 'Read forum text (forum_get)', 'Читать текст раздела (forum_get)', 'อ่านข้อความบอร์ด (forum_get)', 'Forumtext lesen (forum_get)', 'フォーラム文案を読む（forum_get）', '게시판 문구 읽기 (forum_get)', 'Leer textos del foro (forum_get)', 'Lire les textes du forum (forum_get)'),
+  forum_update: L('修改版块文案（forum_update）', '修改版塊文案（forum_update）', 'Edit forum text (forum_update)', 'Изменить текст раздела (forum_update)', 'แก้ไขข้อความบอร์ด (forum_update)', 'Forumtext bearbeiten (forum_update)', 'フォーラム文案を編集（forum_update）', '게시판 문구 수정 (forum_update)', 'Editar textos del foro (forum_update)', 'Modifier les textes du forum (forum_update)'),
+};
+
 const TOOL_DENYLIST_OPTIONS = [...CORE_MCP_TOOLS, ...MCP_WRITE_TOOLS, ...MCP_FORUM_TOOLS].map((tool) => ({
   value: tool.name,
-  label: tool.name,
+  label: TOOL_LABELS[tool.name] ?? tool.name,
 }));
+
+/** 「开放档位」候选的显示名：本地化名称 + 协议原始值（read/write/admin 同时落库，管理员能对上） */
+const MCP_SCOPE_LABELS: Record<McpToolScope, LocText> = {
+  read: L('只读（read）', '唯讀（read）', 'Read-only (read)', 'Только чтение (read)', 'อ่านอย่างเดียว (read)', 'Nur lesen (read)', '読み取り専用（read）', '읽기 전용 (read)', 'Solo lectura (read)', 'Lecture seule (read)'),
+  write: L('写入（write）', '寫入（write）', 'Write (write)', 'Запись (write)', 'เขียน (write)', 'Schreiben (write)', '書き込み（write）', '쓰기 (write)', 'Escritura (write)', 'Écriture (write)'),
+  admin: L('版务（admin）', '版務（admin）', 'Moderation (admin)', 'Модерация (admin)', 'จัดการ (admin)', 'Moderieren (admin)', 'モデレーション（admin）', '관리 (admin)', 'Moderación (admin)', 'Modération (admin)'),
+};
 
 const MCP_SCHEMA: ExtSchema = {
   brief: L(
@@ -89,7 +111,7 @@ const MCP_SCHEMA: ExtSchema = {
         '开放档位', '開放檔位', 'Enabled scopes', 'Разрешённые уровни', 'ระดับที่เปิด', 'Freigegebene Stufen', '公開レベル', '허용 범위', 'Niveles habilitados', 'Niveaux autorisés',
       ),
       // 取值只有 read/write/admin 三个协议术语，做成勾选：不用记格式、也不会拼错静默失效
-      options: MCP_SCOPES.map((s) => ({ value: s, label: s })),
+      options: MCP_SCOPES.map((s) => ({ value: s, label: MCP_SCOPE_LABELS[s] })),
       help: L(
         '可多选（勾上即生效）：read=只读，write=含写入，admin=含版务。写类工具需同时满足令牌档位，默认只开 read。',
         '可多選（勾上即生效）：read=唯讀，write=含寫入，admin=含版務。寫入類工具需同時滿足權杖檔位，預設只開 read。',

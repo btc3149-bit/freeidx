@@ -1,5 +1,18 @@
 [
   {
+    "tagName": "v2.3.0",
+    "name": "319解说 v2.3.0",
+    "htmlUrl": "https://github.com/btc3149-bit/freeidx解说/releases/tag/v2.3.0",
+    "changelogPath": ".github/releases/changelog/v2.3.0.md",
+    "publishedAt": "2026-12-18T08:29:14+08:00",
+    "createdAt": "2026-12-18T08:29:14+08:00",
+    "updatedAt": "2026-12-18T08:29:14+08:00",
+    "targetCommitish": "32237b65db3135038f5db9478469e37e4e9984d7",
+    "authorLogin": "cobubu",
+    "draft": false,
+    "prerelease": false
+  },
+  {
     "tagName": "v2.2.0",
     "name": "319解说 v2.2.0",
     "htmlUrl": "https://github.com/btc3149-bit/freeidx解说/releases/tag/v2.2.0",

@@ -56,11 +56,19 @@ export function McpTokenGrid() {
   };
 
   const rows = q.data?.tokens ?? [];
-  /** 档位说明：read/write/admin 本身是协议术语，保持英文；补充说明才是给人看的 */
+  /** 档位说明：勾选行显示本地化名称（括号内保留协议原始值），悬停补充具体能力 */
   const scopeHint: Record<McpToolScope, string> = {
     read: t('mcp_scope_read_hint', '列出/阅读版块、主题、回复、搜索'),
     write: t('mcp_scope_write_hint', '发帖与回帖（版块审核照常生效）'),
     admin: t('mcp_scope_admin_hint', '置顶/关闭/删除等版务动作'),
+  };
+
+  /** 档位显示名：与插件配置的「开放档位」同一套文案；未知值原样展示，不吞数据 */
+  const scopeLabel = (s: string): string => {
+    if (s === 'read') return t('mcp_scope_read', '只读（read）');
+    if (s === 'write') return t('mcp_scope_write', '写入（write）');
+    if (s === 'admin') return t('mcp_scope_admin', '版务（admin）');
+    return s;
   };
 
   return (
@@ -121,7 +129,7 @@ export function McpTokenGrid() {
               {MCP_SCOPES.map((s) => (
                 <label key={s} className="flex cursor-pointer items-center gap-1.5 text-sm" title={scopeHint[s]}>
                   <Checkbox checked={scopes.includes(s)} onChange={() => toggleScope(s)} />
-                  {s}
+                  {scopeLabel(s)}
                 </label>
               ))}
             </div>
@@ -163,7 +171,14 @@ export function McpTokenGrid() {
                 <span className="ml-2 text-xs text-muted-2">{r.username || `uid ${r.uid}`}</span>
               </td>
               <td className="font-mono text-xs">{r.tokenPrefix}…</td>
-              <td className="text-xs">{r.scopes}</td>
+              <td className="text-xs">
+                {r.scopes
+                  .split(',')
+                  .map((x) => x.trim())
+                  .filter(Boolean)
+                  .map(scopeLabel)
+                  .join(' / ') || '—'}
+              </td>
               <td className="text-xs">{r.expireAt > 0 ? fmtOrDash(r.expireAt) : t('mcp_never', '永不过期')}</td>
               <td className="text-xs">{fmtOrDash(r.lastUsedAt)}</td>
               <td className="w-[90px]">
